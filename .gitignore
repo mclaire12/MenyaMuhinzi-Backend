@@ -28,3 +28,7 @@ Thumbs.db
 .idea/
 .vscode/*
 !.vscode/extensions.json
+
+# Database dumps contain personal data - never commit them
+*.dump
+*.sql.gz
