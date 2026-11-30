@@ -28,6 +28,35 @@ import { FarmersService } from './farmers.service';
 export class FarmersController {
   constructor(private readonly farmers: FarmersService) {}
 
+  @Get('me')
+  @Authorize({ roles: [RoleCode.SmartphoneFarmer, RoleCode.BasicPhoneFarmer] })
+  @ApiOperation({
+    summary: 'Get my farmer profile',
+    description: 'Returns the signed-in farmer’s own profile. **Farmer.**',
+  })
+  @ApiOkResponse({ type: FarmerResponseDto })
+  @ApiNotFoundResponse({ type: ErrorResponseDto, description: 'Farmer profile not found' })
+  me(@CurrentUser() actor: AuthenticatedUser): Promise<FarmerResponseDto> {
+    return this.farmers.findOne(actor.id);
+  }
+
+  @Patch('me')
+  @Authorize({ roles: [RoleCode.SmartphoneFarmer, RoleCode.BasicPhoneFarmer] })
+  @ApiOperation({
+    summary: 'Update my farmer profile',
+    description:
+      'Self-service update of name, phone, email, language, location and category. Farmer type cannot change here. **Farmer.**',
+  })
+  @ApiOkResponse({ type: FarmerResponseDto })
+  @ApiNotFoundResponse({ type: ErrorResponseDto, description: 'Farmer profile not found' })
+  @ApiConflictResponse({ type: ErrorResponseDto, description: 'Phone number or email already in use' })
+  updateMe(
+    @Body() dto: UpdateFarmerDto,
+    @CurrentUser() actor: AuthenticatedUser,
+  ): Promise<FarmerResponseDto> {
+    return this.farmers.update(actor.id, dto);
+  }
+
   @Get()
   @Authorize({ roles: [RoleCode.Admin, RoleCode.Facilitator], permissions: [Permission.FarmersRead] })
   @ApiOperation({

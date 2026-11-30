@@ -48,13 +48,13 @@ export class EnrollmentsController {
 
   @Post('courses/:courseId/enrollments')
   @Authorize({
-    roles: [RoleCode.SmartphoneFarmer, RoleCode.BasicPhoneFarmer],
+    roles: readers,
     permissions: [Permission.EnrollmentsRead],
   })
   @ApiOperation({
     summary: 'Enroll in a course',
     description:
-      'The course must be published and visible to this farmer. A withdrawn enrollment can be started again. A second active enrollment is rejected. **Farmer.**',
+      'Any signed-in user may enroll in a published course they can see. A withdrawn enrollment can be started again. A second active enrollment is rejected.',
   })
   @ApiCreatedResponse({ type: EnrollmentResponseDto })
   @ApiNotFoundResponse({ type: ErrorResponseDto, description: 'Course not found' })

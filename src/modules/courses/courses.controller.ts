@@ -12,7 +12,7 @@ import {
 import { ErrorResponseDto } from '../../common/dto/error-response.dto';
 import type { Paginated } from '../../common/dto/pagination.dto';
 import type { AuthenticatedUser } from '../auth/auth.types';
-import { Authorize, CurrentUser } from '../auth/decorators/auth.decorators';
+import { Authorize, CurrentUser, Public } from '../auth/decorators/auth.decorators';
 import { Permission, RoleCode } from '../roles/rbac.constants';
 import { CourseContentService } from './course-content.service';
 import { CoursePublicationService } from './course-publication.service';
@@ -32,6 +32,18 @@ export class CoursesController {
 
   // Courses are not created by hand: POST /course-generations saves the outline and creates
   // the draft course that the AI model writes.
+
+  @Get('catalogue')
+  @Public()
+  @ApiOperation({
+    summary: 'Public published course catalogue',
+    description:
+      'Platform-published courses for the marketing homepage. No authentication required. Facilitator-only group courses are omitted.',
+  })
+  @ApiOkResponse({ type: CourseListResponseDto })
+  catalogue(@Query() query: ListCoursesQueryDto): Promise<Paginated<CourseResponseDto>> {
+    return this.courses.catalogue(query);
+  }
 
   @Get()
   @Authorize({ roles: courseReaders, permissions: [Permission.CoursesRead] })

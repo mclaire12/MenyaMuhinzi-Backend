@@ -66,4 +66,20 @@ export class CourseGenerationController {
   cancel(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() actor: AuthenticatedUser): Promise<CourseGenerationResponseDto> {
     return this.generations.cancel(id, actor);
   }
+
+  @Post(':id/retry')
+  @Authorize({ roles: generators, permissions: [Permission.CourseGenerationsCreate] })
+  @ApiOperation({
+    summary: 'Retry AI content generation',
+    description:
+      'Re-runs lesson text generation for a pending or failed request. The draft course outline is kept. **Admin or facilitator.**',
+  })
+  @ApiOkResponse({ type: CourseGenerationResponseDto })
+  @ApiConflictResponse({ type: ErrorResponseDto, description: 'The request cannot be retried' })
+  retry(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() actor: AuthenticatedUser,
+  ): Promise<CourseGenerationResponseDto> {
+    return this.generations.retry(id, actor);
+  }
 }

@@ -30,11 +30,14 @@ import {
   KNOWLEDGE_RETRIEVER,
   PROMPT_ASSEMBLER,
   RESPONSE_VALIDATOR,
+  type AiProvider,
 } from './orchestration/ai.interfaces';
 import { ApprovedKnowledgeRetriever } from './orchestration/approved-knowledge.retriever';
 import { DefaultContextBuilder } from './orchestration/context-builder';
 import { TemplatePromptAssembler } from './orchestration/prompt-assembler';
 import { BasicResponseValidator } from './orchestration/response-validator';
+import { FreeChatClient } from './providers/free-chat.client';
+import { GroqAiProvider } from './providers/groq.provider';
 import { AiPromptsService } from './prompts/ai-prompts.service';
 import { AiSafetyPoliciesService } from './safety/ai-safety-policies.service';
 import { AiUsageService } from './usage/ai-usage.service';
@@ -65,13 +68,18 @@ import { AiUsageService } from './usage/ai-usage.service';
     AiProviderRegistry,
     AiOrchestratorService,
     AiRequestWorker,
-    // No AI provider is integrated: requests fail with AI_PROVIDER_NOT_CONFIGURED.
-    { provide: AI_PROVIDERS, useValue: [] },
+    GroqAiProvider,
+    FreeChatClient,
+    {
+      provide: AI_PROVIDERS,
+      useFactory: (groq: GroqAiProvider): AiProvider[] => (groq.isConfigured ? [groq] : []),
+      inject: [GroqAiProvider],
+    },
     { provide: KNOWLEDGE_RETRIEVER, useClass: ApprovedKnowledgeRetriever },
     { provide: CONTEXT_BUILDER, useClass: DefaultContextBuilder },
     { provide: PROMPT_ASSEMBLER, useClass: TemplatePromptAssembler },
     { provide: RESPONSE_VALIDATOR, useClass: BasicResponseValidator },
   ],
-  exports: [AiOrchestratorService],
+  exports: [AiOrchestratorService, FreeChatClient],
 })
 export class AiModule {}

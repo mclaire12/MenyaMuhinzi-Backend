@@ -4,6 +4,7 @@ import { PrismaClient, UserStatus } from '../src/generated/prisma/client';
 import { normalizeRwandanPhone, isRwandanPhone } from '../src/common/utils/phone';
 import { PasswordHasher } from '../src/modules/auth/services/password-hasher.service';
 import { RoleCode } from '../src/modules/roles/rbac.constants';
+import { seedAi } from './seed-ai';
 import { seedCrops } from './seed-crops';
 import { seedKnowledgeTopics } from './seed-knowledge';
 import { seedNotifications } from './seed-notifications';
@@ -35,37 +36,38 @@ async function main(): Promise<void> {
     const password = process.env.SEED_ADMIN_PASSWORD?.trim();
     if (!password) {
       console.log('SEED_ADMIN_PASSWORD is empty: skipping the initial administrator');
-      return;
+    } else {
+      const phoneNumber = normalizeRwandanPhone(process.env.SEED_ADMIN_PHONE ?? '');
+      if (!isRwandanPhone(phoneNumber)) {
+        throw new Error('SEED_ADMIN_PHONE must be a valid Rwandan mobile number');
+      }
+      const email = process.env.SEED_ADMIN_EMAIL?.trim().toLowerCase() || null;
+
+      const existing = await prisma.user.findUnique({ where: { phoneNumber } });
+      if (existing) {
+        console.log(`Administrator ${phoneNumber} already exists: left unchanged`);
+      } else {
+        const adminRole = await prisma.role.findUniqueOrThrow({ where: { code: RoleCode.Admin } });
+        await prisma.user.create({
+          data: {
+            fullName: process.env.SEED_ADMIN_FULL_NAME?.trim() || 'MenyaMuhinzi Administrator',
+            phoneNumber,
+            email,
+            passwordHash: await new PasswordHasher().hash(password),
+            passwordChangedAt: new Date(),
+            status: UserStatus.ACTIVE,
+            statusChangedAt: new Date(),
+            // The seeded administrator is trusted configuration, so its email counts as verified.
+            emailVerifiedAt: email ? new Date() : null,
+            roles: { create: { roleId: adminRole.id } },
+          },
+        });
+        console.log(`Created administrator ${phoneNumber}`);
+      }
     }
 
-    const phoneNumber = normalizeRwandanPhone(process.env.SEED_ADMIN_PHONE ?? '');
-    if (!isRwandanPhone(phoneNumber)) {
-      throw new Error('SEED_ADMIN_PHONE must be a valid Rwandan mobile number');
-    }
-    const email = process.env.SEED_ADMIN_EMAIL?.trim().toLowerCase() || null;
-
-    const existing = await prisma.user.findUnique({ where: { phoneNumber } });
-    if (existing) {
-      console.log(`Administrator ${phoneNumber} already exists: left unchanged`);
-      return;
-    }
-
-    const adminRole = await prisma.role.findUniqueOrThrow({ where: { code: RoleCode.Admin } });
-    await prisma.user.create({
-      data: {
-        fullName: process.env.SEED_ADMIN_FULL_NAME?.trim() || 'MenyaMuhinzi Administrator',
-        phoneNumber,
-        email,
-        passwordHash: await new PasswordHasher().hash(password),
-        passwordChangedAt: new Date(),
-        status: UserStatus.ACTIVE,
-        statusChangedAt: new Date(),
-        // The seeded administrator is trusted configuration, so its email counts as verified.
-        emailVerifiedAt: email ? new Date() : null,
-        roles: { create: { roleId: adminRole.id } },
-      },
-    });
-    console.log(`Created administrator ${phoneNumber}`);
+    await seedAi(prisma);
+    console.log('Seeded farmer AI assistant + Groq model registry');
   } finally {
     await prisma.$disconnect();
   }

@@ -26,7 +26,10 @@ import {
   type AreaMatch,
   type FarmerArea,
 } from './publication-eligibility';
-import { closeCurrentPublication } from './course-publication.service';
+import {
+  closeCurrentPublication,
+  publishCourseLearningStructure,
+} from './course-publication.service';
 
 const courseSelect = {
   id: true,
@@ -76,6 +79,50 @@ function toCourseResponse(course: CourseRecord, actor: AuthenticatedUser): Cours
 @Injectable()
 export class CoursesService {
   constructor(private readonly prisma: PrismaService) {}
+
+  /** Marketing catalogue: current PLATFORM publications only (no auth). */
+  async catalogue(query: ListCoursesQueryDto): Promise<Paginated<CourseResponseDto>> {
+    const where: Prisma.CourseWhereInput = {
+      status: CourseStatus.PUBLISHED,
+      facilitatorOwnerId: null,
+      publications: {
+        some: { isCurrent: true, scope: PublicationScope.PLATFORM },
+      },
+    };
+    if (query.cropId) where.cropId = query.cropId;
+    if (query.language) where.language = query.language;
+    if (query.category) where.category = query.category;
+    if (query.difficulty) where.difficulty = query.difficulty;
+    if (query.search) {
+      where.AND = [
+        {
+          OR: [
+            { title: { contains: query.search, mode: 'insensitive' } },
+            { shortDescription: { contains: query.search, mode: 'insensitive' } },
+          ],
+        },
+      ];
+    }
+    const guest = {
+      id: '00000000-0000-0000-0000-000000000000',
+      roles: [] as RoleCode[],
+      permissions: [],
+    } as AuthenticatedUser;
+    const [courses, total] = await this.prisma.$transaction([
+      this.prisma.course.findMany({
+        where,
+        select: courseSelect,
+        orderBy: { publishedAt: 'desc' },
+        ...paginationArgs(query),
+      }),
+      this.prisma.course.count({ where }),
+    ]);
+    return paginated(
+      courses.map((course) => toCourseResponse(course, guest)),
+      total,
+      query,
+    );
+  }
 
   async list(query: ListCoursesQueryDto, actor: AuthenticatedUser): Promise<Paginated<CourseResponseDto>> {
     const where: Prisma.CourseWhereInput = {};
@@ -357,6 +404,7 @@ export class CoursesService {
       if (course.status !== CourseStatus.PUBLISHED) {
         await tx.course.update({ where: { id }, data: { status: CourseStatus.PUBLISHED, publishedAt: new Date() } });
       }
+      await publishCourseLearningStructure(tx, id);
     });
     return this.findOne(id, actor);
   }

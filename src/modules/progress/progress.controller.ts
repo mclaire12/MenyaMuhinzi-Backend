@@ -23,8 +23,13 @@ import {
 } from './dto/progress.dto';
 import { ProgressService } from './progress.service';
 
-const learners = [RoleCode.SmartphoneFarmer, RoleCode.BasicPhoneFarmer];
-const readers = [RoleCode.Admin, RoleCode.Facilitator, ...learners];
+const learners = [
+  RoleCode.Admin,
+  RoleCode.Facilitator,
+  RoleCode.SmartphoneFarmer,
+  RoleCode.BasicPhoneFarmer,
+];
+const readers = learners;
 
 @ApiTags('Learning progress')
 @ApiBadRequestResponse({ type: ErrorResponseDto, description: 'Validation failed' })

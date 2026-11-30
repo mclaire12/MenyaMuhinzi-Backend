@@ -64,9 +64,6 @@ export class EnrollmentsService {
   ) {}
 
   async enroll(courseId: string, actor: AuthenticatedUser): Promise<EnrollmentResponseDto> {
-    if (audiencesForRoles(actor.roles) === null) {
-      throw new ForbiddenException('Only a farmer can enroll in a course');
-    }
     await this.courses.findOne(courseId, actor);
     const existing = await this.prisma.courseEnrollment.findUnique({
       where: { userId_courseId: { userId: actor.id, courseId } },
@@ -258,6 +255,11 @@ export class EnrollmentsService {
     const where: Prisma.CourseEnrollmentWhereInput = {};
     if (query.courseId) where.courseId = query.courseId;
     if (query.status) where.status = query.status;
+    // Own learning record (admins/facilitators studying) — always scoped to self.
+    if (query.userId === actor.id) {
+      where.userId = actor.id;
+      return where;
+    }
     if (isAdmin(actor)) {
       if (query.userId) where.userId = query.userId;
       return where;
