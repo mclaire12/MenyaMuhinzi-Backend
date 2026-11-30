@@ -235,6 +235,7 @@ model User {
   notificationChannelSettingsUpdated  NotificationChannelSetting[]     @relation("NotificationChannelSettingUpdatedBy")
   ussdSessions                        UssdSession[]
   ivrSessions                         IvrSession[]
+  ivrVoiceQuizAttempts                IvrVoiceQuizAttempt[]
   telephonyChannelSettingsUpdated     TelephonyChannelSetting[]        @relation("TelephonyChannelSettingUpdatedBy")
   platformSettingsUpdated             PlatformSetting[]                @relation("PlatformSettingUpdatedBy")
   courseGenerationRequests            CourseGenerationRequest[]        @relation("CourseGenerationRequestedBy")
@@ -634,9 +635,9 @@ model FacilitatorGroup {
   createdAt     DateTime     @default(now())
   updatedAt     DateTime     @updatedAt
 
-  facilitator User                     @relation("FacilitatorGroupFacilitator", fields: [facilitatorId], references: [id], onDelete: Restrict)
-  createdBy   User                     @relation("FacilitatorGroupCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
-  crop        Crop                     @relation(fields: [cropId], references: [id], onDelete: Restrict)
+  facilitator       User                     @relation("FacilitatorGroupFacilitator", fields: [facilitatorId], references: [id], onDelete: Restrict)
+  createdBy         User                     @relation("FacilitatorGroupCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  crop              Crop                     @relation(fields: [cropId], references: [id], onDelete: Restrict)
   members           FacilitatorGroupMember[]
   courses           FacilitatorGroupCourse[]
   teachingMaterials TeachingMaterialGroup[]
@@ -806,11 +807,12 @@ model Lesson {
   createdAt                DateTime      @default(now())
   updatedAt                DateTime      @updatedAt
 
-  module      CourseModule      @relation(fields: [moduleId], references: [id], onDelete: Cascade)
-  resources   LessonResource[]
-  progress    LessonProgress[]
-  sessions    LearningSession[]
-  assessments Assessment[]
+  module               CourseModule          @relation(fields: [moduleId], references: [id], onDelete: Cascade)
+  resources            LessonResource[]
+  progress             LessonProgress[]
+  sessions             LearningSession[]
+  assessments          Assessment[]
+  ivrVoiceQuizAttempts IvrVoiceQuizAttempt[]
 
   @@index([moduleId, displayOrder])
   @@map("lessons")
@@ -2397,6 +2399,35 @@ model IvrSession {
   @@index([status, lastActivityAt])
   @@index([phoneNumber])
   @@map("ivr_sessions")
+}
+
+/// Spoken assessment taken during or after a lesson on an IVR call. Questions are generated
+/// from the part of the lesson the farmer had heard; each answer is the farmer's transcript.
+model IvrVoiceQuizAttempt {
+  id             String   @id @default(uuid()) @db.Uuid
+  userId         String   @db.Uuid
+  courseId       String?  @db.Uuid
+  lessonId       String   @db.Uuid
+  /// IvrSession.id of the call (no FK so attempts outlive session clean-up).
+  ivrSessionId   String?  @db.Uuid
+  /// DURING_LESSON or AFTER_LESSON.
+  trigger        String   @db.VarChar(20)
+  /// How much of the lesson had been heard when the quiz started (0-100).
+  heardPercent   Int      @default(0)
+  totalQuestions Int
+  correctAnswers Int
+  percentage     Int
+  /// [{ question, expected, answer, correct, feedback }]
+  items          Json
+  isTestData     Boolean  @default(false)
+  createdAt      DateTime @default(now())
+
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  lesson Lesson @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([lessonId])
+  @@map("ivr_voice_quiz_attempts")
 }
 
 /// USSD and IVR channel switches and limits. No telecom provider is integrated by default.

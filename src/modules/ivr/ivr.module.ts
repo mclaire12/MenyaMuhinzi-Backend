@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { AiModule } from '../ai/ai.module';
 import { TelephonyModule } from '../telephony/telephony.module';
 import { AdminIvrController } from './controllers/admin-ivr.controller';
 import { IvrCallbackController } from './controllers/ivr-callback.controller';
@@ -10,7 +11,7 @@ import { IvrGatewayService } from './ivr-gateway.service';
 import { IvrSessionService } from './ivr-session.service';
 
 @Module({
-  imports: [TelephonyModule],
+  imports: [TelephonyModule, AiModule],
   controllers: [IvrCallbackController, AdminIvrController],
   providers: [
     IvrGatewayRegistry,

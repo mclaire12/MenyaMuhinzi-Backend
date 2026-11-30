@@ -1,0 +1,91 @@
+# Render Blueprint: MenyaMuhinzi API + PostgreSQL + Redis (Key Value).
+# Render dashboard → New → Blueprint → pick this repo. Values marked `sync: false`
+# are asked for once in the dashboard; secrets marked `generateValue` are created by Render.
+services:
+  - type: web
+    name: menyamuhinzi-api
+    runtime: node
+    region: frankfurt
+    plan: free
+    branch: main
+    buildCommand: npm ci --include=dev && npm run build
+    # Apply database migrations, then start the compiled API.
+    startCommand: npx prisma migrate deploy && node dist/main.js
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: NODE_ENV
+        value: production
+      - key: APP_PORT
+        value: "10000"
+      - key: LOG_PRETTY
+        value: "false"
+      - key: SWAGGER_ENABLED
+        value: "true"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: menyamuhinzi-db
+          property: connectionString
+      - key: REDIS_HOST
+        fromService:
+          type: keyvalue
+          name: menyamuhinzi-redis
+          property: host
+      - key: REDIS_PORT
+        fromService:
+          type: keyvalue
+          name: menyamuhinzi-redis
+          property: port
+      - key: JWT_ACCESS_SECRET
+        generateValue: true
+      - key: JWT_REFRESH_SECRET
+        generateValue: true
+      - key: WEB_SESSION_HASH_SECRET
+        generateValue: true
+      # base64-encoded 32-byte key (Render generates exactly that).
+      - key: WEB_SESSION_ENCRYPTION_KEY
+        generateValue: true
+      - key: WEB_SESSION_ENCRYPTION_KEY_VERSION
+        value: "1"
+      # Must be the SAME value in the Vercel project (MENYA_BFF_SHARED_SECRET).
+      - key: MENYA_BFF_SHARED_SECRET
+        generateValue: true
+      - key: AUTH_EXPOSE_RESET_TOKEN
+        value: "false"
+      # The Vercel site URL, e.g. https://menyamuhinzi.vercel.app
+      - key: CORS_ORIGINS
+        sync: false
+      - key: FRONTEND_SITE_ORIGIN
+        sync: false
+      # AI: Groq (text) and Gemini (Kinyarwanda voice, transcription, answers).
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_TTS_VOICE
+        value: Sulafat
+      # First admin account created by `npm run db:seed` (run once from the Render shell).
+      - key: SEED_ADMIN_FULL_NAME
+        sync: false
+      - key: SEED_ADMIN_PHONE
+        sync: false
+      - key: SEED_ADMIN_EMAIL
+        sync: false
+      - key: SEED_ADMIN_PASSWORD
+        sync: false
+
+  - type: keyvalue
+    name: menyamuhinzi-redis
+    region: frankfurt
+    plan: free
+    # BullMQ must never silently drop queued jobs.
+    maxmemoryPolicy: noeviction
+    ipAllowList: []
+
+databases:
+  - name: menyamuhinzi-db
+    region: frankfurt
+    plan: free
+    databaseName: menyamuhinzi
+    user: menyamuhinzi

@@ -37,6 +37,7 @@ import { DefaultContextBuilder } from './orchestration/context-builder';
 import { TemplatePromptAssembler } from './orchestration/prompt-assembler';
 import { BasicResponseValidator } from './orchestration/response-validator';
 import { FreeChatClient } from './providers/free-chat.client';
+import { GeminiSpeechService } from './providers/gemini-speech.service';
 import { GroqAiProvider } from './providers/groq.provider';
 import { AiPromptsService } from './prompts/ai-prompts.service';
 import { AiSafetyPoliciesService } from './safety/ai-safety-policies.service';
@@ -70,6 +71,7 @@ import { AiUsageService } from './usage/ai-usage.service';
     AiRequestWorker,
     GroqAiProvider,
     FreeChatClient,
+    GeminiSpeechService,
     {
       provide: AI_PROVIDERS,
       useFactory: (groq: GroqAiProvider): AiProvider[] => (groq.isConfigured ? [groq] : []),
@@ -80,6 +82,6 @@ import { AiUsageService } from './usage/ai-usage.service';
     { provide: PROMPT_ASSEMBLER, useClass: TemplatePromptAssembler },
     { provide: RESPONSE_VALIDATOR, useClass: BasicResponseValidator },
   ],
-  exports: [AiOrchestratorService, FreeChatClient],
+  exports: [AiOrchestratorService, FreeChatClient, GeminiSpeechService],
 })
 export class AiModule {}

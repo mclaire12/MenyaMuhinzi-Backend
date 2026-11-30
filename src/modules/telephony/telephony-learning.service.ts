@@ -9,6 +9,7 @@ import {
   LearningSessionStatus,
   LessonProgressStatus,
   QuestionType,
+  ResourceType,
 } from '../../generated/prisma/client';
 import { PrismaService } from '../../infrastructure/database/prisma.service';
 import type { AuthenticatedUser } from '../auth/auth.types';
@@ -19,9 +20,31 @@ import { AssessmentsService } from '../assessments/assessments.service';
 import type { AssessmentResponseDto, SubmitAttemptDto } from '../assessments/dto/assessment.dto';
 import { paginatePlainText } from './content-pagination';
 
+export type LessonScriptPart = {
+  kind: 'intro' | 'section' | 'objective' | 'body' | 'outro';
+  title: string;
+  text: string;
+};
+
+/** Voice lesson for IVR / phone simulator: timed subtitles + optional WAV URL. */
+export type LessonPlayback = {
+  lessonId: string;
+  title: string;
+  durationSeconds: number;
+  /** Relative public path (e.g. /media/lessons/cabbage-m1-l1.wav) or resource URL. */
+  audioUrl: string | null;
+  parts: LessonScriptPart[];
+};
+
+export interface TelephonyCropOption {
+  id: string;
+  title: string;
+}
+
 export interface TelephonyCourseOption {
   id: string;
   title: string;
+  cropId: string | null;
   activeEnrollment: boolean;
   completedEnrollment: boolean;
 }
@@ -84,9 +107,62 @@ export class TelephonyLearningService {
     return visibleCourses.map((course) => ({
       id: course.id,
       title: course.title,
+      cropId: course.crop?.id ?? null,
       activeEnrollment: activeIds.has(course.id),
       completedEnrollment: completedIds.has(course.id),
     }));
+  }
+
+  /** Distinct crops that have at least one course visible to this farmer. */
+  async listCrops(actor: AuthenticatedUser): Promise<TelephonyCropOption[]> {
+    const courses = await this.listCourses(actor);
+    const byId = new Map<string, TelephonyCropOption>();
+    for (const course of courses) {
+      if (!course.cropId) continue;
+      if (byId.has(course.cropId)) continue;
+      const crop = await this.prisma.crop.findUnique({
+        where: { id: course.cropId },
+        select: { id: true, nameRw: true, nameEn: true },
+      });
+      if (!crop) continue;
+      byId.set(crop.id, { id: crop.id, title: crop.nameRw || crop.nameEn || crop.id });
+    }
+    return [...byId.values()].sort((a, b) => a.title.localeCompare(b.title, 'rw'));
+  }
+
+  async answerFarmerQuestion(input: {
+    question: string;
+    lessonTitle: string;
+    lessonBody: string;
+    language: Language;
+    chat: { complete: (messages: { role: 'system' | 'user'; content: string }[], options?: { maxTokens?: number; temperature?: number }) => Promise<string | null> };
+  }): Promise<string> {
+    const language = input.language === Language.rw ? 'Kinyarwanda' : 'English';
+    const answer = await input.chat.complete(
+      [
+        {
+          role: 'system',
+          content:
+            input.language === Language.rw
+              ? "Uri umwarimukazi w'ubuhinzi uvugana n'abahinzi bo mu Rwanda kuri telefoni. Subiza mu Kinyarwanda kiboneye kandi cyoroshye, nk'uko Abanyarwanda bavuga mu cyaro: nta magambo y'Icyongereza, nta rutonde, nta nyenyeri cyangwa imitwe. Igisubizo kizasomwa mu ijwi: andika interuro 2 kugeza kuri 4 zuzuye. Shingira ku isomo; niba isomo ritabivuga, koresha ubumenyi bw'ubuhinzi bwizewe. Ntutange ingano z'imiti. Niba utabizi neza, saba umuhinzi kubaza umufashamyumvire we."
+              : 'You are a female agricultural teacher talking to Rwandan farmers by phone. Your reply is read aloud: 2-4 plain full sentences, no lists, asterisks or headings. Base it on the lesson; if the lesson does not cover it, use reliable general farming knowledge. Never invent chemical doses. If unsure, suggest asking their facilitator.',
+        },
+        {
+          role: 'user',
+          content: `Language: ${language}
+Lesson: ${input.lessonTitle}
+Lesson notes:
+${input.lessonBody.slice(0, 1800)}
+
+Farmer question: ${input.question}`,
+        },
+      ],
+      { maxTokens: 350, temperature: 0.3 },
+    );
+    if (answer?.trim()) return answer.trim();
+    return input.language === Language.rw
+      ? 'Ntabwo nabashije kubona igisubizo. Gerageza nanone cyangwa uhamagare umufashamyumvire wawe.'
+      : 'I could not find an answer. Please try again or contact your facilitator.';
   }
 
   async listModules(courseId: string, actor: AuthenticatedUser): Promise<TelephonyModuleOption[]> {
@@ -257,13 +333,82 @@ export class TelephonyLearningService {
     actor: AuthenticatedUser,
   ): Promise<{ title: string; body: string; page: number; total: number }> {
     const content = await this.progress.lessonContent(lessonId, actor);
-    const pages = paginatePlainText(content.mainContent ?? content.description ?? '', maxChars);
+    const fallback = [
+      content.description?.trim(),
+      ...(content.learningObjectives ?? []).map((item) => item.trim()).filter(Boolean),
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+    const source = (content.mainContent ?? '').trim() || fallback || content.title;
+    const pages = paginatePlainText(source, maxChars);
     const index = Math.min(Math.max(page, 1), pages.total) - 1;
     return {
       title: content.title,
       body: pages.pages[index] ?? '',
       page: index + 1,
       total: pages.total,
+    };
+  }
+
+  /**
+   * Builds IVR lesson voice: subtitle parts from course-creation fields, plus the
+   * approved WAV when present (LessonResource AUDIO or demo /media/lessons/{crop}-mN-lN.wav).
+   */
+  async lessonPlayback(lessonId: string, actor: AuthenticatedUser): Promise<LessonPlayback> {
+    const lesson = await this.prisma.lesson.findUnique({
+      where: { id: lessonId },
+      select: {
+        id: true,
+        title: true,
+        description: true,
+        mainContent: true,
+        learningObjectives: true,
+        estimatedDurationMinutes: true,
+        displayOrder: true,
+        contentRef: true,
+        resources: {
+          where: { resourceType: ResourceType.AUDIO },
+          select: { contentRef: true },
+          orderBy: { displayOrder: 'asc' },
+          take: 1,
+        },
+        module: {
+          select: {
+            displayOrder: true,
+            courseId: true,
+            course: { select: { crop: { select: { code: true } } } },
+          },
+        },
+      },
+    });
+    if (!lesson) throw new NotFoundException('Lesson not found');
+    await this.courses.findOne(lesson.module.courseId, actor);
+
+    const parts = buildLessonScriptParts({
+      title: lesson.title,
+      description: lesson.description,
+      mainContent: lesson.mainContent,
+      learningObjectives: lesson.learningObjectives ?? [],
+    });
+    const durationSeconds = Math.max(
+      45,
+      Math.round((lesson.estimatedDurationMinutes || 8) * 60),
+    );
+    const cropCode = lesson.module.course.crop?.code ?? null;
+    const demoUrl = demoLessonAudioUrl(
+      cropCode,
+      lesson.module.displayOrder,
+      lesson.displayOrder,
+    );
+    const resourceUrl = lesson.resources[0]?.contentRef?.trim() || lesson.contentRef?.trim() || null;
+    const audioUrl = resourceUrl || demoUrl;
+
+    return {
+      lessonId: lesson.id,
+      title: lesson.title,
+      durationSeconds,
+      audioUrl,
+      parts,
     };
   }
 
@@ -289,12 +434,15 @@ export class TelephonyLearningService {
         course: { status: CourseStatus.PUBLISHED },
       },
       select: { courseId: true },
+      orderBy: { updatedAt: 'desc' },
     });
     if (activeCourses.length === 0) return null;
-    const progress = await this.prisma.lessonProgress.findFirst({
+    const courseIds = activeCourses.map((enrollment) => enrollment.courseId);
+
+    const inProgress = await this.prisma.lessonProgress.findFirst({
       where: {
         userId: actor.id,
-        courseId: { in: activeCourses.map((enrollment) => enrollment.courseId) },
+        courseId: { in: courseIds },
         status: { in: [LessonProgressStatus.IN_PROGRESS, LessonProgressStatus.NOT_STARTED] },
         lesson: {
           module: { course: { status: CourseStatus.PUBLISHED } },
@@ -303,8 +451,220 @@ export class TelephonyLearningService {
       orderBy: { lastAccessedAt: 'desc' },
       select: { lessonId: true, courseId: true },
     });
-    if (progress) await this.courses.findOne(progress.courseId, actor);
-    return progress ? { courseId: progress.courseId, lessonId: progress.lessonId } : null;
+    if (inProgress) {
+      await this.courses.findOne(inProgress.courseId, actor);
+      return { courseId: inProgress.courseId, lessonId: inProgress.lessonId };
+    }
+
+    // After finishing a lesson, offer the next unpublished-progress lesson in the latest course.
+    for (const enrollment of activeCourses) {
+      const lessons = await this.prisma.lesson.findMany({
+        where: {
+          module: {
+            courseId: enrollment.courseId,
+            course: { status: CourseStatus.PUBLISHED },
+          },
+        },
+        select: { id: true },
+        orderBy: [{ module: { displayOrder: 'asc' } }, { displayOrder: 'asc' }],
+      });
+      if (lessons.length === 0) continue;
+      const completed = await this.prisma.lessonProgress.findMany({
+        where: {
+          userId: actor.id,
+          courseId: enrollment.courseId,
+          status: LessonProgressStatus.COMPLETED,
+        },
+        select: { lessonId: true },
+      });
+      const done = new Set(completed.map((row) => row.lessonId));
+      const next = lessons.find((lesson) => !done.has(lesson.id));
+      if (next) {
+        await this.courses.findOne(enrollment.courseId, actor);
+        return { courseId: enrollment.courseId, lessonId: next.id };
+      }
+    }
+    return null;
+  }
+
+  async buildVoiceQuizQuestion(input: {
+    lessonTitle: string;
+    lessonBody: string;
+    language: Language;
+    chat: {
+      complete: (
+        messages: { role: 'system' | 'user'; content: string }[],
+        options?: { maxTokens?: number; temperature?: number },
+      ) => Promise<string | null>;
+    };
+  }): Promise<string> {
+    const question = await input.chat.complete(
+      [
+        {
+          role: 'system',
+          content:
+            input.language === Language.rw
+              ? "Uri umwarimu w'ubuhinzi. Tangiza ikibazo kimwe gito cy'ikizamini mu Kinyarwanda, gishingiye ku isomo gusa. Ntugire igisubizo. Ikibazo kimwe gusa."
+              : 'You are an agricultural teacher. Ask one short quiz question based only on the lesson. Do not include the answer. One question only.',
+        },
+        {
+          role: 'user',
+          content: `Lesson: ${input.lessonTitle}\n${input.lessonBody.slice(0, 1600)}`,
+        },
+      ],
+      { maxTokens: 120, temperature: 0.4 },
+    );
+    if (question?.trim()) return question.trim().replace(/^["']|["']$/g, '');
+    return input.language === Language.rw
+      ? `Ni iki gikenewe mu isomo "${input.lessonTitle}"?`
+      : `What is important to remember from "${input.lessonTitle}"?`;
+  }
+
+  async gradeVoiceQuizAnswer(input: {
+    question: string;
+    answer: string;
+    lessonTitle: string;
+    lessonBody: string;
+    language: Language;
+    chat: {
+      complete: (
+        messages: { role: 'system' | 'user'; content: string }[],
+        options?: { maxTokens?: number; temperature?: number },
+      ) => Promise<string | null>;
+    };
+  }): Promise<string> {
+    const feedback = await input.chat.complete(
+      [
+        {
+          role: 'system',
+          content:
+            input.language === Language.rw
+              ? "Uri umwarimu w'ubuhinzi. Gereranya igisubizo cy'umuhinzi n'isomo. Tanga feedback mu Kinyarwanda gito (interuro 2-3). Tangira na 'Ni byiza!' niba ari byiza, cyangwa ubufasha niba atari byiza. Ntushiremo ingano z'imiti."
+              : 'You are an agricultural teacher. Compare the farmer answer to the lesson. Give brief feedback in 2-3 sentences. Start with praise if correct, or gentle correction if not. Never invent chemical doses.',
+        },
+        {
+          role: 'user',
+          content: `Lesson: ${input.lessonTitle}
+${input.lessonBody.slice(0, 1400)}
+
+Quiz question: ${input.question}
+Farmer answer: ${input.answer}`,
+        },
+      ],
+      { maxTokens: 280, temperature: 0.3 },
+    );
+    if (feedback?.trim()) return feedback.trim();
+    return input.language === Language.rw
+      ? 'Murakoze. Gerageza gusubiramo isomo kugira ngo wiyongere gusobanukirwa.'
+      : 'Thank you. Try reviewing the lesson to strengthen your understanding.';
+  }
+
+  /** Lesson after `lessonId` in course order (module order, then lesson order). */
+  async nextLessonInCourse(
+    courseId: string,
+    lessonId: string,
+    actor: AuthenticatedUser,
+  ): Promise<{ courseId: string; lessonId: string; title: string } | null> {
+    const course = await this.courses.findOne(courseId, actor);
+    const live = course.status === CourseStatus.PUBLISHED;
+    const lessons = await this.prisma.lesson.findMany({
+      where: {
+        module: { courseId, ...(live ? {} : { status: ContentStatus.PUBLISHED }) },
+        ...(live ? {} : { status: ContentStatus.PUBLISHED }),
+      },
+      select: { id: true, title: true },
+      orderBy: [{ module: { displayOrder: 'asc' } }, { displayOrder: 'asc' }],
+    });
+    const index = lessons.findIndex((lesson) => lesson.id === lessonId);
+    const next = index >= 0 ? lessons[index + 1] : undefined;
+    return next ? { courseId, lessonId: next.id, title: next.title } : null;
+  }
+
+  /** Where an unfinished lesson was left (0..1), for "continue where you left off". */
+  async savedListeningFraction(lessonId: string, actor: AuthenticatedUser): Promise<number> {
+    const row = await this.prisma.lessonProgress.findUnique({
+      where: { userId_lessonId: { userId: actor.id, lessonId } },
+      select: { status: true, progressPercentage: true },
+    });
+    if (!row || row.status !== LessonProgressStatus.IN_PROGRESS) return 0;
+    if (row.progressPercentage < 5 || row.progressPercentage > 95) return 0;
+    return row.progressPercentage / 100;
+  }
+
+  /** Saves how far the farmer listened; never lowers progress and never completes the lesson. */
+  async saveListeningProgress(
+    lessonId: string,
+    fraction: number,
+    actor: AuthenticatedUser,
+  ): Promise<void> {
+    const percentage = Math.min(99, Math.max(0, Math.floor(fraction * 100)));
+    if (percentage <= 0) return;
+    const current = await this.prisma.lessonProgress.findUnique({
+      where: { userId_lessonId: { userId: actor.id, lessonId } },
+      select: { status: true, progressPercentage: true },
+    });
+    if (current?.status === LessonProgressStatus.COMPLETED) return;
+    if (current && current.progressPercentage >= percentage) return;
+    try {
+      await this.progress.updateLesson(
+        lessonId,
+        { progressPercentage: percentage, channel: LearningChannel.IVR },
+        actor,
+      );
+    } catch {
+      // Progress is best-effort during a call; the lesson keeps playing.
+    }
+  }
+
+  async recordVoiceQuizAttempt(input: {
+    actor: AuthenticatedUser;
+    courseId?: string;
+    lessonId: string;
+    ivrSessionId?: string;
+    trigger: 'DURING_LESSON' | 'AFTER_LESSON';
+    heardPercent: number;
+    items: { question: string; expected: string; answer: string | null; correct: boolean; feedback: string }[];
+    isTestData: boolean;
+  }) {
+    const total = input.items.length;
+    const correct = input.items.filter((item) => item.correct).length;
+    return this.prisma.ivrVoiceQuizAttempt.create({
+      data: {
+        userId: input.actor.id,
+        courseId: input.courseId ?? null,
+        lessonId: input.lessonId,
+        ivrSessionId: input.ivrSessionId ?? null,
+        trigger: input.trigger,
+        heardPercent: Math.min(100, Math.max(0, Math.round(input.heardPercent))),
+        totalQuestions: total,
+        correctAnswers: correct,
+        percentage: total ? Math.round((correct / total) * 100) : 0,
+        items: input.items,
+        isTestData: input.isTestData,
+      },
+      select: { id: true, percentage: true },
+    });
+  }
+
+  listVoiceQuizAttempts(userId: string, take = 20) {
+    return this.prisma.ivrVoiceQuizAttempt.findMany({
+      where: { userId },
+      orderBy: { createdAt: 'desc' },
+      take: Math.min(100, Math.max(1, take)),
+      select: {
+        id: true,
+        lessonId: true,
+        courseId: true,
+        trigger: true,
+        heardPercent: true,
+        totalQuestions: true,
+        correctAnswers: true,
+        percentage: true,
+        items: true,
+        createdAt: true,
+        lesson: { select: { title: true } },
+      },
+    });
   }
 
   async progressSummary(
@@ -332,4 +692,96 @@ function isTelephonyQuestion(
     question.questionType === QuestionType.MULTIPLE_CHOICE ||
     question.questionType === QuestionType.TRUE_FALSE
   );
+}
+
+/** Maps crop code + 0-based orders to the course-creation WAV under /media/lessons. */
+function demoLessonAudioUrl(
+  cropCode: string | null,
+  moduleDisplayOrder: number,
+  lessonDisplayOrder: number,
+): string | null {
+  if (!cropCode) return null;
+  const slug = cropCode.trim().toLowerCase();
+  if (!/^[a-z0-9_-]+$/.test(slug)) return null;
+  const moduleIndex = Math.max(1, moduleDisplayOrder + 1);
+  const lessonIndex = Math.max(1, lessonDisplayOrder + 1);
+  return `/media/lessons/${slug}-m${moduleIndex}-l${lessonIndex}.wav`;
+}
+
+function buildLessonScriptParts(input: {
+  title: string;
+  description: string | null;
+  mainContent: string | null;
+  learningObjectives: string[];
+}): LessonScriptPart[] {
+  const parts: LessonScriptPart[] = [
+    {
+      kind: 'intro',
+      title: 'Intangiriro',
+      text: `Muraho! Aha ni MenyaMuhinzi. Isomo: ${input.title}.`,
+    },
+  ];
+
+  const description = input.description?.trim();
+  if (description) {
+    parts.push({ kind: 'section', title: input.title, text: description });
+  }
+
+  for (const objective of input.learningObjectives) {
+    const text = objective.replace(/^[-•*\d.)\s]+/, '').trim();
+    if (!text) continue;
+    parts.push({ kind: 'objective', title: text.slice(0, 48), text });
+  }
+
+  const sections = splitMainContentSections(input.mainContent ?? '');
+  for (const section of sections) {
+    parts.push(section);
+  }
+
+  if (parts.length === 1) {
+    parts.push({
+      kind: 'body',
+      title: input.title,
+      text: input.title,
+    });
+  }
+
+  parts.push({
+    kind: 'outro',
+    title: 'Iherezo',
+    text: 'Isomo rirangiye. Murakoze kwiga.',
+  });
+
+  return parts;
+}
+
+/** Prefer markdown ## headings; otherwise paragraph chunks for subtitle display. */
+function splitMainContentSections(mainContent: string): LessonScriptPart[] {
+  const text = mainContent.trim();
+  if (!text) return [];
+
+  const headingBlocks = text.split(/\n(?=#{1,3}\s+)/);
+  if (headingBlocks.length > 1 || /^#{1,3}\s+/.test(text)) {
+    return headingBlocks
+      .map((block) => {
+        const lines = block.trim().split(/\n/);
+        const heading = lines[0]?.replace(/^#{1,3}\s+/, '').trim() || 'Igice';
+        const body = lines.slice(1).join(' ').trim() || heading;
+        return { kind: 'section' as const, title: heading.slice(0, 64), text: body };
+      })
+      .filter((part) => part.text.length > 0);
+  }
+
+  const paragraphs = text
+    .split(/\n{2,}/)
+    .map((chunk) => chunk.replace(/\s+/g, ' ').trim())
+    .filter((chunk) => chunk.length > 20);
+  if (paragraphs.length <= 1) {
+    return [{ kind: 'body', title: 'Isomo', text: text.replace(/\s+/g, ' ').trim() }];
+  }
+  return paragraphs.map((paragraph, index) => ({
+    kind: 'body' as const,
+    title: `Igice ${index + 1}`,
+    text: paragraph,
+  }));
 }

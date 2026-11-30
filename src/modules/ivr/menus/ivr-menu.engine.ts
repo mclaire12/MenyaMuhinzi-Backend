@@ -4,6 +4,16 @@ import type {
   TelephonyLessonOption,
   TelephonyModuleOption,
 } from '../../telephony/telephony-learning.service';
+import {
+  handleLessonCall,
+  LESSON_CALL_CODES,
+  startLessonStep,
+  type IvrCallView,
+  type LessonCallAction,
+  type LessonCallCode,
+  type LessonCallState,
+  type LessonCallStep,
+} from './ivr-lesson-call';
 
 export type IvrMenuCode =
   | 'LANGUAGE'
@@ -13,16 +23,11 @@ export type IvrMenuCode =
   | 'COURSE_CONFIRM'
   | 'MODULE_LIST'
   | 'LESSON_LIST'
-  | 'LESSON';
+  | LessonCallCode;
 
-export interface IvrSessionState {
-  language: Language;
+export interface IvrSessionState extends Omit<LessonCallState, 'menuCode'> {
   menuCode: IvrMenuCode;
-  courseId?: string;
-  courseCompleted?: boolean;
   moduleId?: string;
-  lessonId?: string;
-  learningSessionId?: string;
   coursePage?: number;
   modulePage?: number;
   lessonPage?: number;
@@ -31,16 +36,16 @@ export interface IvrSessionState {
   lessonOptions?: TelephonyLessonOption[];
 }
 
-export type IvrMenuAction =
-  | { type: 'enroll'; courseId: string }
-  | { type: 'play-lesson'; lessonId: string }
-  | { type: 'complete-lesson'; lessonId: string; learningSessionId?: string };
+export type IvrMenuAction = { type: 'enroll'; courseId: string } | LessonCallAction;
 
 export interface IvrMenuStep {
   message: string;
   state: IvrSessionState;
   continueSession: boolean;
   playLesson?: boolean;
+  awaitSpokenText?: boolean;
+  /** Structured in-lesson call view (speech, expected input, timeouts). */
+  call?: IvrCallView;
   action?: IvrMenuAction;
 }
 
@@ -53,6 +58,16 @@ export interface IvrMenuContext {
   audioAvailable: boolean;
   /** When true, lessons are spoken as text (phone simulator / no voice provider). */
   textLessonMode?: boolean;
+  /** Spoken text from ASR or the phone simulator (question, yes/no, quiz answer). */
+  spokenText?: string;
+  /** Phone-side events: silence after a prompt, or the lesson audio reached its end. */
+  event?: 'no-input' | 'lesson-ended';
+  /** Lesson position (0..1) when the key was pressed. */
+  positionFraction?: number;
+  /** Subtitle part reached when the key was pressed. */
+  heardPartIndex?: number;
+  /** Lesson after the current one in course order, when known. */
+  nextLesson?: { courseId: string; lessonId: string; title: string } | null;
 }
 
 const PAGE_SIZE = 8;
@@ -61,11 +76,31 @@ export function initialIvrState(language: Language): IvrSessionState {
   return { language, menuCode: 'LANGUAGE' };
 }
 
+/** Jump straight into a lesson after a USSD handoff. */
+export function lessonHandoffState(
+  language: Language,
+  courseId: string,
+  lessonId: string,
+): IvrSessionState {
+  return { language, menuCode: 'LESSON', courseId, lessonId };
+}
+
 export function handleIvrInput(
   state: IvrSessionState,
   digits: string,
   context: IvrMenuContext,
 ): IvrMenuStep {
+  if (LESSON_CALL_CODES.includes(state.menuCode)) {
+    return fromLessonCall(
+      handleLessonCall(state, digits, {
+        event: context.event,
+        spokenText: context.spokenText,
+        positionFraction: context.positionFraction,
+        heardPartIndex: context.heardPartIndex,
+        nextLesson: context.nextLesson,
+      }),
+    );
+  }
   const input = digits.trim().slice(-1);
   if (state.menuCode === 'LANGUAGE') {
     if (!input) {
@@ -78,12 +113,7 @@ export function handleIvrInput(
     }
     if (input === '1' || input === '2') {
       const language = input === '1' ? 'rw' : 'en';
-      return result(
-        { ...state, language, menuCode: 'MAIN' },
-        language === 'rw'
-          ? 'Hitamo: 1 kwiga, 2 amasomo yanjye, 3 gukomeza, 4 aho ngeze, 0 gusohoka.'
-          : 'Press 1 to learn, 2 for my courses, 3 to continue, 4 for progress, or 0 to exit.',
-      );
+      return result({ ...state, language, menuCode: 'MAIN' }, mainPrompt(language));
     }
     if (input === '0') return result({ ...state, menuCode: 'MAIN' }, mainPrompt(state.language));
     return invalid(state);
@@ -123,13 +153,14 @@ export function handleIvrInput(
       return playStep(nextState, context);
     }
     if (input === '4') return result(state, context.progressSummary);
-    if (input === '5') return result({ ...state, menuCode: 'LANGUAGE' }, languagePrompt(state.language));
+    if (input === '5')
+      return result({ ...state, menuCode: 'LANGUAGE' }, languagePrompt(state.language));
     if (input === '6')
       return result(
         state,
         state.language === 'rw'
-          ? 'Hamagara umufashamyumvire wawe kugira ngo agufashe.'
-          : 'Contact your facilitator for help.',
+          ? 'Hamagara umufashamyumvire wawe. Mu isomo: 8=baza, 9=ikizamini, 0=subiramo, *=rangiza.'
+          : 'Contact your facilitator. During a lesson: 8=ask, 9=quiz, 0=repeat, *=done.',
       );
     return invalid(state);
   }
@@ -144,9 +175,10 @@ export function handleIvrInput(
         ...state,
         courseId: selected.id,
         courseCompleted: selected.completedEnrollment,
-        menuCode: selected.activeEnrollment || selected.completedEnrollment
-          ? ('MODULE_LIST' as const)
-          : ('COURSE_CONFIRM' as const),
+        menuCode:
+          selected.activeEnrollment || selected.completedEnrollment
+            ? ('MODULE_LIST' as const)
+            : ('COURSE_CONFIRM' as const),
         modulePage: 0,
         moduleOptions: context.modules ?? [],
       };
@@ -210,59 +242,30 @@ export function handleIvrInput(
     );
   }
 
-  if (state.menuCode === 'LESSON') {
-    if (input === '0') return result({ ...state, menuCode: 'MAIN' }, mainPrompt(state.language));
-    if (input === '1' && state.lessonId) return playStep(state, context);
-    if (input === '2' && state.lessonId) {
-      return {
-        ...result(
-          { language: state.language, menuCode: 'MAIN' },
-          state.courseCompleted
-            ? state.language === 'rw'
-              ? 'Iri somo ryararangiye.'
-              : 'This lesson is already completed.'
-            : state.language === 'rw'
-              ? 'Isomo rirangiye.'
-              : 'Lesson completed.',
-        ),
-        action: state.courseCompleted
-          ? undefined
-          : {
-              type: 'complete-lesson',
-              lessonId: state.lessonId,
-              learningSessionId: state.learningSessionId,
-            },
-      };
-    }
-    return invalid(state);
-  }
-
   return invalid(state);
 }
 
 function playStep(state: IvrSessionState, context: IvrMenuContext): IvrMenuStep {
   if (!context.audioAvailable) {
-    return {
-      ...result(
-        state,
-        state.language === 'rw'
-          ? 'Amajwi ntabwo aboneka. Nta serivisi yo gutanga amajwi irashyirwaho.'
-          : 'Audio is unavailable. No voice provider is configured.',
-      ),
-      playLesson: true,
-    };
+    return result(
+      state,
+      state.language === 'rw'
+        ? 'Amajwi ntabwo aboneka. Nta serivisi yo gutanga amajwi irashyirwaho.'
+        : 'Audio is unavailable. No voice provider is configured.',
+    );
   }
-  const prompt = context.textLessonMode
-    ? state.language === 'rw'
-      ? 'Isomo ririmo gusomwa. Kanda 1 gusubiramo, 2 kurangiza, 0 gusubira kuri menu.'
-      : 'Lesson text is ready. Press 1 to repeat, 2 when finished, or 0 for the menu.'
-    : state.language === 'rw'
-      ? 'Isomo ririmo gukinwa. Kanda 1 kurisubiramo, 2 kurangiza, 0 gusubira kuri menu.'
-      : 'Lesson audio requested. Press 1 to repeat, 2 when finished, or 0 for the menu.';
+  return fromLessonCall(startLessonStep({ ...state, menuCode: 'LESSON' }));
+}
+
+function fromLessonCall(step: LessonCallStep): IvrMenuStep {
   return {
-    ...result(state, prompt),
-    playLesson: true,
-    action: state.lessonId ? { type: 'play-lesson', lessonId: state.lessonId } : undefined,
+    message: step.call.speech,
+    state: step.state as IvrSessionState,
+    continueSession: step.continueSession,
+    awaitSpokenText: step.awaitSpokenText,
+    playLesson: step.call.phase === 'playing',
+    call: step.call,
+    action: step.action,
   };
 }
 

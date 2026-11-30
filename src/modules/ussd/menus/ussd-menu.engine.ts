@@ -2,6 +2,7 @@ import type { Language } from '../../../generated/prisma/client';
 import type {
   TelephonyAssessmentOption,
   TelephonyCourseOption,
+  TelephonyCropOption,
   TelephonyLessonOption,
   TelephonyModuleOption,
 } from '../../telephony/telephony-learning.service';
@@ -11,6 +12,7 @@ import { menuLines, type UssdMenuCode } from './ussd-menu.catalog';
 export interface UssdSessionState {
   language: Language;
   menuCode: UssdMenuCode;
+  cropId?: string;
   courseId?: string;
   courseCompleted?: boolean;
   moduleId?: string;
@@ -21,10 +23,12 @@ export interface UssdSessionState {
   assessmentQuestionIndex?: number;
   assessmentAnswers?: SubmitAnswerDto[];
   contentPage?: number;
+  cropPage?: number;
   coursePage?: number;
   modulePage?: number;
   lessonPageNumber?: number;
   assessmentPage?: number;
+  cropOptions?: TelephonyCropOption[];
   courseOptions?: TelephonyCourseOption[];
   moduleOptions?: TelephonyModuleOption[];
   lessonOptions?: TelephonyLessonOption[];
@@ -35,6 +39,7 @@ export interface UssdSessionState {
 export type UssdMenuAction =
   | { type: 'enroll'; courseId: string }
   | { type: 'start-lesson'; lessonId: string }
+  | { type: 'request-ivr'; courseId: string; lessonId: string }
   | { type: 'complete-lesson'; lessonId: string; learningSessionId?: string }
   | { type: 'start-assessment'; assessmentId: string }
   | { type: 'submit-assessment'; attemptId: string; answers: SubmitAnswerDto[] };
@@ -50,6 +55,7 @@ export interface UssdMenuStep {
 
 export interface UssdMenuContext {
   maxChars: number;
+  crops: TelephonyCropOption[];
   courses: TelephonyCourseOption[];
   modules?: TelephonyModuleOption[];
   lessons?: TelephonyLessonOption[];
@@ -58,6 +64,8 @@ export interface UssdMenuContext {
   lessonPage?: { title: string; body: string; page: number; total: number };
   continuation?: { courseId: string; lessonId: string };
   blockedMessage?: string;
+  /** When false, lesson selection falls back to in-USSD text pages. */
+  ivrEnabled?: boolean;
 }
 
 const PAGE_SIZE = 8;
@@ -80,7 +88,7 @@ export function handleMenuInput(
     if (!trimmed) return step('MAIN', state, undefined, context);
     if (trimmed === '0') return exitStep(state, context.maxChars);
     if (trimmed === '1') {
-      return listStep('COURSE_LIST', { ...state, coursePage: 0 }, context.courses, context);
+      return listStep('CROP_LIST', { ...state, cropPage: 0, cropOptions: context.crops }, context.crops, context);
     }
     if (trimmed === '2') {
       return listStep(
@@ -92,21 +100,26 @@ export function handleMenuInput(
     }
     if (trimmed === '3') {
       if (!context.continuation) {
-        return step(
-          'MAIN',
+        return mainNotice(
           state,
           state.language === 'rw' ? 'Nta somo ryo gukomeza.' : 'No lesson to continue.',
           context,
         );
       }
-      const nextState = {
+      const resumed = {
         ...state,
-        menuCode: 'LESSON_CONTENT' as const,
         courseId: context.continuation.courseId,
         lessonId: context.continuation.lessonId,
         contentPage: 1,
       };
-      return lessonStep(nextState, context, { type: 'start-lesson', lessonId: nextState.lessonId });
+      if (context.ivrEnabled !== false) {
+        return requestIvrStep(resumed, context, true);
+      }
+      return lessonStep(
+        resumed,
+        context,
+        state.courseCompleted ? undefined : { type: 'start-lesson', lessonId: resumed.lessonId! },
+      );
     }
     if (trimmed === '4') return step('PROGRESS', state, context.progressSummary, context);
     if (trimmed === '5') return step('LANGUAGE', state, undefined, context);
@@ -115,8 +128,8 @@ export function handleMenuInput(
         'HELP',
         state,
         state.language === 'rw'
-          ? 'Hamagara umufashamyumvire wawe kugira ngo agufashe.'
-          : 'Contact your facilitator for help.',
+          ? 'Hamagara umufashamyumvire wawe kugira ngo agufashe. Mu guhamagarwa: 8=baza, 9=ikizamini, 0=subiramo.'
+          : 'Contact your facilitator for help. On the call: 8=ask, 9=quiz, 0=repeat.',
         context,
       );
     }
@@ -126,8 +139,8 @@ export function handleMenuInput(
           'MAIN',
           state,
           state.language === 'rw'
-            ? 'Banza uhitemo isomo ukoresheje 1.'
-            : 'Select a course first using 1.',
+            ? 'Banza uhitemo igihingwa n\'isomo ukoresheje 1.'
+            : 'Select a crop and course first using 1.',
           context,
         );
       }
@@ -142,6 +155,18 @@ export function handleMenuInput(
     return invalid(state, context);
   }
 
+  if (state.menuCode === 'CROP_LIST') {
+    return selectFromList(state, trimmed, context.crops, 'cropPage', context, (selected) => {
+      const courses = context.courses.filter((course) => course.cropId === selected.id);
+      return listStep(
+        'COURSE_LIST',
+        { ...state, cropId: selected.id, coursePage: 0, courseOptions: courses },
+        courses,
+        context,
+      );
+    });
+  }
+
   if (state.menuCode === 'LANGUAGE') {
     if (trimmed === '1') return step('MAIN', { ...state, language: 'rw' }, undefined, context);
     if (trimmed === '2') return step('MAIN', { ...state, language: 'en' }, undefined, context);
@@ -153,7 +178,9 @@ export function handleMenuInput(
     const options =
       state.menuCode === 'MY_COURSES'
         ? context.courses.filter((course) => course.activeEnrollment || course.completedEnrollment)
-        : context.courses;
+        : state.cropId
+          ? context.courses.filter((course) => course.cropId === state.cropId)
+          : context.courses;
     return selectFromList(state, trimmed, options, 'coursePage', context, (selected) => {
       const next = {
         ...state,
@@ -217,6 +244,9 @@ export function handleMenuInput(
       context,
       (selected) => {
         const next = { ...state, lessonId: selected.id, contentPage: 1 };
+        if (context.ivrEnabled !== false && state.courseId) {
+          return requestIvrStep({ ...next, courseId: state.courseId }, context);
+        }
         if (!context.lessonPage) {
           return step(
             'LESSON_CONTENT',
@@ -362,8 +392,43 @@ export function handleMenuInput(
   return invalid(state, context);
 }
 
+function requestIvrStep(
+  state: UssdSessionState,
+  context: UssdMenuContext,
+  resuming = false,
+): UssdMenuStep {
+  if (!state.courseId || !state.lessonId) return invalid(state, context);
+  const message =
+    state.language === 'rw'
+      ? resuming
+        ? 'Turakomeza aho wari ugeze. MenyaMuhinzi iraguhamagara mu kanya. Mu guhamagarwa: 8=baza ikibazo, 9=isuzumabumenyi, 0=subiramo isomo.'
+        : 'Murakoze. MenyaMuhinzi iraguhamagara mu kanya kugira ngo wumve isomo. Mu guhamagarwa: 8=baza ikibazo, 9=isuzumabumenyi, 0=subiramo isomo.'
+      : resuming
+        ? 'Resuming where you left off. MenyaMuhinzi will call you shortly. On the call: 8=ask, 9=assessment, 0=repeat lesson.'
+        : 'Thank you. MenyaMuhinzi will call you shortly to play the lesson. On the call: 8=ask, 9=assessment, 0=repeat lesson.';
+  return {
+    menuCode: 'MAIN',
+    state: { language: state.language, menuCode: 'MAIN', courseId: state.courseId, lessonId: state.lessonId },
+    message: truncate(message, context.maxChars),
+    continueSession: false,
+    action: { type: 'request-ivr', courseId: state.courseId, lessonId: state.lessonId },
+  };
+}
+
+/** Keep farmer-facing notices visible: put them above the MAIN menu before truncating. */
+function mainNotice(state: UssdSessionState, notice: string, context: UssdMenuContext): UssdMenuStep {
+  const body = menuLines('MAIN', state.language).join('\n');
+  return {
+    menuCode: 'MAIN',
+    state: { ...state, menuCode: 'MAIN' },
+    message: truncate(`${notice}\n${body}`, context.maxChars),
+    continueSession: true,
+  };
+}
+
 function selectFromList<
   T extends
+    | TelephonyCropOption
     | TelephonyCourseOption
     | TelephonyModuleOption
     | TelephonyLessonOption
@@ -372,7 +437,7 @@ function selectFromList<
   state: UssdSessionState,
   input: string,
   options: T[],
-  pageProperty: 'coursePage' | 'modulePage' | 'lessonPageNumber' | 'assessmentPage',
+  pageProperty: 'cropPage' | 'coursePage' | 'modulePage' | 'lessonPageNumber' | 'assessmentPage',
   context: UssdMenuContext,
   onSelect: (selected: T) => UssdMenuStep,
 ): UssdMenuStep {
@@ -393,6 +458,7 @@ function listStep(
   code: UssdMenuCode,
   state: UssdSessionState,
   options: Array<
+    | TelephonyCropOption
     | TelephonyCourseOption
     | TelephonyModuleOption
     | TelephonyLessonOption
@@ -401,13 +467,15 @@ function listStep(
   context: UssdMenuContext,
 ): UssdMenuStep {
   const pageProperty =
-    code === 'COURSE_LIST' || code === 'MY_COURSES'
-      ? 'coursePage'
-      : code === 'MODULE_LIST'
-        ? 'modulePage'
-        : code === 'LESSON_LIST'
-          ? 'lessonPageNumber'
-          : 'assessmentPage';
+    code === 'CROP_LIST'
+      ? 'cropPage'
+      : code === 'COURSE_LIST' || code === 'MY_COURSES'
+        ? 'coursePage'
+        : code === 'MODULE_LIST'
+          ? 'modulePage'
+          : code === 'LESSON_LIST'
+            ? 'lessonPageNumber'
+            : 'assessmentPage';
   const page = state[pageProperty] ?? 0;
   const entries = options.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
   const extra = entries.map((option, index) => `${index + 1}. ${option.title}`);

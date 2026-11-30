@@ -13,6 +13,8 @@ export function setupApp(app: NestExpressApplication): void {
   const swaggerCfg = app.get<ConfigType<typeof swaggerConfig>>(swaggerConfig.KEY);
 
   app.disable('x-powered-by');
+  // Phone-simulator voice recordings (WAV, base64) are larger than the 100 kB default.
+  app.useBodyParser('json', { limit: '8mb' });
 
   app.setGlobalPrefix(appCfg.apiPrefix);
   app.enableVersioning({ type: VersioningType.URI, defaultVersion: appCfg.apiVersion });
