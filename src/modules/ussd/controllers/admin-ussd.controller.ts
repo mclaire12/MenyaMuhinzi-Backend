@@ -31,6 +31,13 @@ class SimulateUssdDto {
   @IsOptional()
   @IsString()
   sessionId?: string;
+
+  @ApiPropertyOptional({
+    description: 'Same as sessionId; preferred through the web BFF (avoids sessionId stripping).',
+  })
+  @IsOptional()
+  @IsString()
+  telephonySessionId?: string;
 }
 
 const admin = (permission: Permission) => ({ roles: [RoleCode.Admin], permissions: [permission] });

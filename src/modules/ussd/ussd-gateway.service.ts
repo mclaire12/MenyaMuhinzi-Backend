@@ -52,30 +52,38 @@ export class UssdGatewayService {
   async simulate(input: {
     phoneNumber: string;
     text?: string;
+    /** Continue an existing USSD simulate dialogue. */
     sessionId?: string;
+    telephonySessionId?: string;
   }): Promise<{
+    /** Prefer telephonySessionId — BFF strips generic sessionId keys. */
+    telephonySessionId: string;
     sessionId: string;
     message: string;
     continueSession: boolean;
     farmer: { id: string; fullName?: string; phoneNumber: string } | null;
+    startIvrCall?: { courseId: string; lessonId: string };
   }> {
-    const sessionId = input.sessionId?.trim() || randomUUID();
+    const prior = input.telephonySessionId?.trim() || input.sessionId?.trim();
+    const telephonySessionId = prior || randomUUID();
     const farmer = await this.farmers.tryResolveByPhone(input.phoneNumber);
     const result = await this.runTurn(SIMULATOR_ADAPTER, {
-      providerSessionId: sessionId,
+      providerSessionId: telephonySessionId,
       phoneNumber: input.phoneNumber,
       text: input.text ?? '',
-      isNewSession: !input.sessionId?.trim(),
+      isNewSession: !prior,
       requestId: randomUUID(),
     });
     const formatted = result.formatted as UssdGatewayResponse;
     return {
-      sessionId,
+      telephonySessionId,
+      sessionId: telephonySessionId,
       message: formatted.message,
       continueSession: formatted.continueSession,
       farmer: farmer
         ? { id: farmer.actor.id, phoneNumber: farmer.phoneNumber }
         : null,
+      ...(result.startIvrCall ? { startIvrCall: result.startIvrCall } : {}),
     };
   }
 
@@ -97,7 +105,11 @@ export class UssdGatewayService {
   private async runTurn(
     adapter: UssdGatewayAdapter,
     request: NormalizedUssdRequest,
-  ): Promise<{ formatted: unknown; providerId: string }> {
+  ): Promise<{
+    formatted: unknown;
+    providerId: string;
+    startIvrCall?: { courseId: string; lessonId: string };
+  }> {
     const channel = await this.settings.get(TELEPHONY_CHANNEL.Ussd);
     if (!channel.isEnabled) {
       const response: UssdGatewayResponse = {
@@ -181,7 +193,9 @@ export class UssdGatewayService {
 
     const state = this.sessions.parseState(session);
     const courses = await this.learning.listCourses(farmer.actor);
+    const crops = await this.learning.listCrops(farmer.actor);
     const progressSummary = await this.learning.progressSummary(farmer.actor, state.language);
+    const ivrChannel = await this.settings.get(TELEPHONY_CHANNEL.Ivr);
     const assessments =
       state.courseId &&
       (state.menuCode === 'MAIN' ||
@@ -194,13 +208,17 @@ export class UssdGatewayService {
         ? await this.learning.continueLearning(farmer.actor)
         : undefined;
     const input = request.text.trim().split('*').at(-1) ?? '';
+    const coursesForList =
+      state.menuCode === 'COURSE_LIST' && state.cropId
+        ? courses.filter((course) => course.cropId === state.cropId)
+        : courses;
     const selectedCourse =
       (state.menuCode === 'COURSE_LIST' || state.menuCode === 'MY_COURSES') && input
         ? (state.menuCode === 'MY_COURSES'
             ? courses.filter(
                 (course) => course.activeEnrollment || course.completedEnrollment,
               )
-            : courses)[(state.coursePage ?? 0) * 8 + Number.parseInt(input, 10) - 1]
+            : coursesForList)[(state.coursePage ?? 0) * 8 + Number.parseInt(input, 10) - 1]
         : undefined;
     const selectedModule =
       state.menuCode === 'MODULE_LIST' && input
@@ -244,6 +262,7 @@ export class UssdGatewayService {
 
     const step = handleMenuInput(state, request.text, {
       maxChars: channel.maxScreenChars,
+      crops,
       courses,
       modules,
       lessons,
@@ -251,11 +270,15 @@ export class UssdGatewayService {
       progressSummary,
       lessonPage,
       continuation: continuation ?? undefined,
+      ivrEnabled: ivrChannel.isEnabled,
     });
 
     let learningSessionId = session.learningSessionId;
+    let startIvrCall: { courseId: string; lessonId: string } | undefined;
     if (step.action?.type === 'enroll') {
       await this.learning.enroll(step.action.courseId, farmer.actor);
+    } else if (step.action?.type === 'request-ivr') {
+      startIvrCall = { courseId: step.action.courseId, lessonId: step.action.lessonId };
     } else if (step.action?.type === 'start-lesson') {
       learningSessionId = await this.learning.startLesson(
         step.action.lessonId,
@@ -314,7 +337,7 @@ export class UssdGatewayService {
       message: step.message,
       continueSession: step.continueSession,
     };
-    return { formatted: adapter.format(response), providerId: adapter.id };
+    return { formatted: adapter.format(response), providerId: adapter.id, startIvrCall };
   }
 
   private formatAssessmentResult(

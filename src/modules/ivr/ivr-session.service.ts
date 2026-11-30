@@ -191,6 +191,19 @@ export class IvrSessionService {
       courseOptions: raw.courseOptions,
       moduleOptions: raw.moduleOptions,
       lessonOptions: raw.lessonOptions,
+      resumeAt: raw.resumeAt,
+      heardPartIndex: raw.heardPartIndex,
+      pendingConfirm: raw.pendingConfirm,
+      unclearCount: raw.unclearCount,
+      returnTo: raw.returnTo,
+      quizItems: raw.quizItems,
+      quizIndex: raw.quizIndex,
+      quizAnswers: raw.quizAnswers,
+      quizSilence: raw.quizSilence,
+      quizHeardPercent: raw.quizHeardPercent,
+      afterSilence: raw.afterSilence,
+      lessonFinished: raw.lessonFinished,
+      hasNextLesson: raw.hasNextLesson,
     };
   }
 }

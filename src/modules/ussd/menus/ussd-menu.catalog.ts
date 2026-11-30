@@ -4,6 +4,7 @@ export type UssdMenuCode =
   | 'MAIN'
   | 'LANGUAGE'
   | 'LEARN'
+  | 'CROP_LIST'
   | 'MY_COURSES'
   | 'CONTINUE'
   | 'PROGRESS'
@@ -21,9 +22,11 @@ export type UssdMenuCode =
 
 const MAIN: Record<Language, string[]> = {
   rw: [
-    'MenyaMuhinzi',
-    '1. Kwiga ubuhinzi',
-    '2. Amasomo yanjye',
+    'MENYAMUHINZI',
+    'Murakaza neza!',
+    'Hitamo serivisi:',
+    '1. Kwiga imboga',
+    '2. Amasomo nize',
     '3. Komeza aho nari ngeze',
     '4. Aho ngeze mu myigire',
     '5. Guhindura ururimi',
@@ -32,10 +35,12 @@ const MAIN: Record<Language, string[]> = {
     '0. Gusohoka',
   ],
   en: [
-    'MenyaMuhinzi',
-    '1. Learn agriculture',
+    'MENYAMUHINZI',
+    'Welcome!',
+    'Choose a service:',
+    '1. Learn vegetables',
     '2. My courses',
-    '3. Continue learning',
+    '3. Continue where I stopped',
     '4. My learning progress',
     '5. Change language',
     '6. Help',
@@ -49,9 +54,15 @@ const LANGUAGE: Record<Language, string[]> = {
   en: ['Choose language:', '1. Kinyarwanda', '2. English', '0. Back'],
 };
 
+const CROP_LIST: Record<Language, string[]> = {
+  rw: ['Hitamo igihingwa:'],
+  en: ['Choose a crop:'],
+};
+
 export const USSD_MENU_TEXT: Partial<Record<UssdMenuCode, Record<Language, string[]>>> = {
   MAIN,
   LANGUAGE,
+  CROP_LIST,
 };
 
 export function menuLines(code: UssdMenuCode, language: Language, extra?: string[]): string[] {

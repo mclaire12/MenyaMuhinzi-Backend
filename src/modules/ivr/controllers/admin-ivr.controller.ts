@@ -1,16 +1,42 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, ForbiddenException, Get, ServiceUnavailableException, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
 import { ApiOkResponse, ApiOperation, ApiProperty, ApiPropertyOptional, ApiTags } from '@nestjs/swagger';
-import { IsOptional, IsString, Matches, MinLength } from 'class-validator';
+import { Type } from 'class-transformer';
+import {
+  IsIn,
+  IsInt,
+  IsNumber,
+  IsOptional,
+  IsString,
+  IsUUID,
+  Matches,
+  Max,
+  MaxLength,
+  Min,
+  MinLength,
+  ValidateNested,
+} from 'class-validator';
 import type { Paginated } from '../../../common/dto/pagination.dto';
 import type { AuthenticatedUser } from '../../auth/auth.types';
 import { Authorize, CurrentUser } from '../../auth/decorators/auth.decorators';
 import { Permission, RoleCode } from '../../roles/rbac.constants';
 import { TELEPHONY_CHANNEL } from '../../telephony/telephony.constants';
 import { TelephonySettingsService } from '../../telephony/telephony-settings.service';
+import { TelephonyLearningService } from '../../telephony/telephony-learning.service';
+import { GeminiSpeechService } from '../../ai/providers/gemini-speech.service';
 import { IvrAnalyticsResponseDto, ListIvrSessionsQueryDto, PatchIvrConfigurationDto } from '../dto/ivr.dto';
 import { IvrAnalyticsService } from '../ivr-analytics.service';
 import { IvrGatewayService } from '../ivr-gateway.service';
 import { IvrSessionService } from '../ivr-session.service';
+
+class SimulateIvrStartLessonDto {
+  @ApiProperty()
+  @IsUUID()
+  courseId: string;
+
+  @ApiProperty()
+  @IsUUID()
+  lessonId: string;
+}
 
 class SimulateIvrDto {
   @ApiProperty({ example: '0788123456' })
@@ -31,6 +57,73 @@ class SimulateIvrDto {
   @IsOptional()
   @IsString()
   sessionId?: string;
+
+  @ApiPropertyOptional({
+    description: 'Same as sessionId; preferred through the web BFF (avoids sessionId stripping).',
+  })
+  @IsOptional()
+  @IsString()
+  telephonySessionId?: string;
+
+  @ApiPropertyOptional({
+    description: 'Spoken question text (ASR or simulator). Used when the call awaits a question.',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(1000)
+  spokenText?: string;
+
+  @ApiPropertyOptional({
+    enum: ['no-input', 'lesson-ended'],
+    description: 'Phone event instead of a key: silence after a prompt, or lesson audio finished.',
+  })
+  @IsOptional()
+  @IsIn(['no-input', 'lesson-ended'])
+  event?: 'no-input' | 'lesson-ended';
+
+  @ApiPropertyOptional({ minimum: 0, maximum: 1, description: 'Lesson position (0..1) at this turn.' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  @Max(1)
+  positionFraction?: number;
+
+  @ApiPropertyOptional({ minimum: 0, description: 'Subtitle part index reached at this turn.' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(500)
+  heardPartIndex?: number;
+
+  @ApiPropertyOptional({ description: "Farmer's recorded voice, base64 (WAV preferred)." })
+  @IsOptional()
+  @IsString()
+  @MaxLength(8_000_000)
+  spokenAudioBase64?: string;
+
+  @ApiPropertyOptional({ example: 'audio/wav' })
+  @IsOptional()
+  @IsIn(['audio/wav', 'audio/webm', 'audio/ogg', 'audio/mpeg', 'audio/mp4', 'audio/flac', 'audio/aac'])
+  spokenAudioMimeType?: string;
+}
+
+class SynthesizeSpeechDto {
+  @ApiProperty({ example: 'Ese urifuza kubaza ikibazo?' })
+  @IsString()
+  @MinLength(1)
+  @MaxLength(2500)
+  text: string;
+
+  @ApiPropertyOptional({
+    description: 'Start directly on a lesson after a USSD handoff.',
+    type: SimulateIvrStartLessonDto,
+  })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => SimulateIvrStartLessonDto)
+  startLesson?: SimulateIvrStartLessonDto;
 }
 
 const admin = (permission: Permission) => ({ roles: [RoleCode.Admin], permissions: [permission] });
@@ -43,6 +136,8 @@ export class AdminIvrController {
     private readonly settings: TelephonySettingsService,
     private readonly analytics: IvrAnalyticsService,
     private readonly gateway: IvrGatewayService,
+    private readonly learning: TelephonyLearningService,
+    private readonly speech: GeminiSpeechService,
   ) {}
 
   @Post('simulate')
@@ -55,6 +150,38 @@ export class AdminIvrController {
   })
   simulate(@Body() dto: SimulateIvrDto) {
     return this.gateway.simulate(dto);
+  }
+
+  @Get('speech/status')
+  @Authorize({ roles: [RoleCode.Admin, RoleCode.BasicPhoneFarmer] })
+  @ApiOperation({ summary: 'Kinyarwanda voice (Gemini) availability for the phone simulator' })
+  speechStatus() {
+    return this.speech.status();
+  }
+
+  @Post('speech/synthesize')
+  @Authorize({ roles: [RoleCode.Admin, RoleCode.BasicPhoneFarmer] })
+  @ApiOperation({
+    summary: 'Speak Kinyarwanda text with the female IVR voice',
+    description: 'Returns base64 WAV. 503 when no Gemini key is configured (the simulator then uses the browser voice).',
+  })
+  async synthesize(@Body() dto: SynthesizeSpeechDto) {
+    const audio = await this.speech.synthesize(dto.text);
+    if (!audio) throw new ServiceUnavailableException('Kinyarwanda voice is not available');
+    return { audioBase64: audio.base64, mimeType: audio.mimeType, voice: audio.voice };
+  }
+
+  @Get('voice-quiz-attempts')
+  @Authorize({ roles: [RoleCode.Admin, RoleCode.BasicPhoneFarmer] })
+  @ApiOperation({
+    summary: 'Spoken IVR assessments taken during or after lessons',
+    description: 'Admins may pass any userId; a basic-phone farmer only sees their own attempts.',
+  })
+  voiceQuizAttempts(@Query('userId') userId: string | undefined, @CurrentUser() actor: AuthenticatedUser) {
+    const isAdmin = actor.roles.includes(RoleCode.Admin);
+    const target = userId?.trim() || actor.id;
+    if (!isAdmin && target !== actor.id) throw new ForbiddenException('Not allowed');
+    return this.learning.listVoiceQuizAttempts(target);
   }
 
   @Get('configuration')

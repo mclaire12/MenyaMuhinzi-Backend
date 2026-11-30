@@ -6,9 +6,11 @@ import {
   type UssdSessionState,
 } from './ussd-menu.engine';
 
+const crop = { id: 'crop-1', title: 'Inyanya' };
 const course = {
   id: 'course-1',
   title: 'Tomatoes',
+  cropId: 'crop-1',
   activeEnrollment: false,
   completedEnrollment: false,
 };
@@ -18,6 +20,7 @@ const lesson = { id: 'lesson-1', title: 'Watering' };
 function context(overrides: Partial<UssdMenuContext> = {}): UssdMenuContext {
   return {
     maxChars: 160,
+    crops: [crop],
     courses: [course],
     modules: [],
     lessons: [],
@@ -30,23 +33,32 @@ describe('ussd menu engine', () => {
   it('renders bilingual MAIN menus', () => {
     const rw = handleMenuInput(initialState('rw'), '', {
       maxChars: 160,
+      crops: [],
       courses: [],
       progressSummary: '0 active',
     });
-    expect(rw.message).toContain('Kwiga ubuhinzi');
+    expect(rw.message).toContain('Kwiga imboga');
 
     const en = handleMenuInput(initialState('en'), '', {
       maxChars: 160,
+      crops: [],
       courses: [],
       progressSummary: '0 active',
     });
-    expect(en.message).toContain('Learn agriculture');
+    expect(en.message).toContain('Learn vegetables');
   });
 
   it('ends the session when the farmer selects exit', () => {
     const step = handleMenuInput(initialState('en'), '0', context());
     expect(step.continueSession).toBe(false);
     expect(step.userExit).toBe(true);
+  });
+
+  it('keeps the continue-empty notice visible above the main menu', () => {
+    const step = handleMenuInput(initialState('rw'), '3', context());
+    expect(step.message.startsWith('Nta somo ryo gukomeza.')).toBe(true);
+    expect(step.message).toContain('Kwiga imboga');
+    expect(step.continueSession).toBe(true);
   });
 
   it('switches language and rejects a choice that is not in the language menu', () => {
@@ -56,9 +68,12 @@ describe('ussd menu engine', () => {
     expect(handleMenuInput(language.state, '2', context()).state.language).toBe('en');
   });
 
-  it('navigates from an authorized course to its lesson and starts a shared learning session', () => {
+  it('navigates crop → course → lesson and requests an IVR call', () => {
     let state: UssdSessionState = initialState('en');
     state = handleMenuInput(state, '1', context()).state;
+    expect(state.menuCode).toBe('CROP_LIST');
+    state = handleMenuInput(state, '1', context()).state;
+    expect(state.menuCode).toBe('COURSE_LIST');
     state = handleMenuInput(state, '1', context()).state;
     expect(state.menuCode).toBe('COURSE_CONFIRM');
 
@@ -68,11 +83,35 @@ describe('ussd menu engine', () => {
     state = enrolled.state;
     state = handleMenuInput(state, '1', context({ lessons: [lesson] })).state;
 
+    const opened = handleMenuInput(state, '1', context({ lessons: [lesson], ivrEnabled: true }));
+    expect(opened.action).toEqual({
+      type: 'request-ivr',
+      courseId: course.id,
+      lessonId: lesson.id,
+    });
+    expect(opened.continueSession).toBe(false);
+    expect(opened.message.toLowerCase()).toContain('call');
+  });
+
+  it('falls back to in-USSD lesson text when IVR is disabled', () => {
+    let state: UssdSessionState = initialState('en');
+    state = handleMenuInput(state, '1', context()).state;
+    state = handleMenuInput(state, '1', context()).state;
+    state = handleMenuInput(state, '1', context()).state;
+    const enrolled = handleMenuInput(
+      state,
+      '1',
+      context({ modules: [{ id: courseModule.id, title: courseModule.title }] }),
+    );
+    state = enrolled.state;
+    state = handleMenuInput(state, '1', context({ lessons: [lesson] })).state;
+
     const opened = handleMenuInput(
       state,
       '1',
       context({
         lessons: [lesson],
+        ivrEnabled: false,
         lessonPage: { title: lesson.title, body: 'Keep soil moist.', page: 1, total: 1 },
       }),
     );

@@ -55,6 +55,26 @@ export class FreeChatClient {
     ];
   }
 
+  /**
+   * Kinyarwanda-facing text (farmer answers, quiz questions): Gemini writes far better
+   * Kinyarwanda than the Groq models, so use it first when a key exists.
+   */
+  async completePreferGemini(
+    messages: ChatMessage[],
+    options?: { maxTokens?: number; temperature?: number },
+    model?: string | null,
+  ) {
+    if (this.geminiKey) {
+      try {
+        return await this.gemini(messages, options, model ?? undefined);
+      } catch (error) {
+        this.logger.warn(`Gemini (Kinyarwanda) failed, falling back: ${(error as Error).message}`);
+      }
+    }
+    if (this.groqKey) return this.groq(messages, options);
+    return null;
+  }
+
   async complete(messages: ChatMessage[], options?: { maxTokens?: number; temperature?: number }) {
     if (this.groqKey) return this.groq(messages, options);
     if (this.geminiKey) return this.gemini(messages, options);
@@ -122,8 +142,9 @@ export class FreeChatClient {
   private async gemini(
     messages: ChatMessage[],
     options?: { maxTokens?: number; temperature?: number },
+    modelOverride?: string,
   ): Promise<string> {
-    const model = process.env.GEMINI_MODEL?.trim() || 'gemini-2.0-flash';
+    const model = modelOverride || process.env.GEMINI_MODEL?.trim() || 'gemini-2.0-flash';
     const system = messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n');
     const contents = messages
       .filter((m) => m.role !== 'system')
