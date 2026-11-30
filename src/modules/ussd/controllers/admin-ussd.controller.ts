@@ -1,5 +1,6 @@
 import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
-import { ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { ApiOkResponse, ApiOperation, ApiProperty, ApiPropertyOptional, ApiTags } from '@nestjs/swagger';
+import { IsOptional, IsString, MinLength } from 'class-validator';
 import type { Paginated } from '../../../common/dto/pagination.dto';
 import type { AuthenticatedUser } from '../../auth/auth.types';
 import { Authorize, CurrentUser } from '../../auth/decorators/auth.decorators';
@@ -12,7 +13,25 @@ import {
   UssdAnalyticsResponseDto,
 } from '../dto/ussd.dto';
 import { UssdAnalyticsService } from '../ussd-analytics.service';
+import { UssdGatewayService } from '../ussd-gateway.service';
 import { UssdSessionService } from '../ussd-session.service';
+
+class SimulateUssdDto {
+  @ApiProperty({ example: '0788123456' })
+  @IsString()
+  @MinLength(9)
+  phoneNumber: string;
+
+  @ApiPropertyOptional({ example: '1', description: 'Empty string starts / continues the menu.' })
+  @IsOptional()
+  @IsString()
+  text?: string;
+
+  @ApiPropertyOptional({ description: 'Reuse a previous simulator session id to continue the dialogue.' })
+  @IsOptional()
+  @IsString()
+  sessionId?: string;
+}
 
 const admin = (permission: Permission) => ({ roles: [RoleCode.Admin], permissions: [permission] });
 
@@ -23,7 +42,20 @@ export class AdminUssdController {
     private readonly sessions: UssdSessionService,
     private readonly settings: TelephonySettingsService,
     private readonly analytics: UssdAnalyticsService,
+    private readonly gateway: UssdGatewayService,
   ) {}
+
+  @Post('simulate')
+  @Authorize({ roles: [RoleCode.Admin, RoleCode.BasicPhoneFarmer] })
+  @ApiOkResponse({ description: 'Simulator menu response with real learning side-effects' })
+  @ApiOperation({
+    summary: 'Simulate a USSD menu turn',
+    description:
+      'In-app phone tester. Resolves the farmer by phone and updates real enrollments/progress. **Admin or basic-phone farmer.**',
+  })
+  simulate(@Body() dto: SimulateUssdDto) {
+    return this.gateway.simulate(dto);
+  }
 
   @Get('configuration')
   @Authorize(admin(Permission.UssdConfigurationRead))

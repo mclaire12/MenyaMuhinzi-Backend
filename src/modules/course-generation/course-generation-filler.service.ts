@@ -1,0 +1,271 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { CourseGenerationStatus, Language } from '../../generated/prisma/client';
+import { PrismaService } from '../../infrastructure/database/prisma.service';
+import { FreeChatClient } from '../ai/providers/free-chat.client';
+
+/**
+ * Fills draft lessons created by a course-generation request using the free
+ * Groq/Gemini chat client. Safe to call in the background after create().
+ */
+@Injectable()
+export class CourseGenerationFillerService {
+  private readonly logger = new Logger(CourseGenerationFillerService.name);
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly chat: FreeChatClient,
+  ) {}
+
+  schedule(requestId: string): void {
+    setImmediate(() => {
+      void this.fill(requestId).catch((error) =>
+        this.logger.error(`Course fill failed for ${requestId}: ${(error as Error).message}`),
+      );
+    });
+  }
+
+  async fill(requestId: string): Promise<void> {
+    const request = await this.prisma.courseGenerationRequest.findUnique({
+      where: { id: requestId },
+      include: {
+        course: {
+          include: {
+            modules: {
+              orderBy: { displayOrder: 'asc' },
+              include: { lessons: { orderBy: { displayOrder: 'asc' } } },
+            },
+          },
+        },
+      },
+    });
+    if (!request || request.status !== CourseGenerationStatus.PENDING) return;
+    if (!this.chat.providerLabel) {
+      await this.prisma.courseGenerationRequest.update({
+        where: { id: requestId },
+        data: {
+          statusMessage:
+            'Waiting for GROQ_API_KEY or GEMINI_API_KEY. Draft structure is saved; set a free key and regenerate or re-run fill.',
+        },
+      });
+      return;
+    }
+
+    await this.prisma.courseGenerationRequest.update({
+      where: { id: requestId },
+      data: {
+        status: CourseGenerationStatus.PROCESSING,
+        statusMessage: `Generating lesson content via ${this.chat.providerLabel}…`,
+        startedAt: new Date(),
+      },
+    });
+
+    const language = request.course.language ?? Language.rw;
+    try {
+      let wrote = 0;
+      let skipped = 0;
+      let failed = 0;
+      for (const module of request.course.modules) {
+        for (const lesson of module.lessons) {
+          if (lesson.mainContent && lesson.mainContent.trim().length > 80) {
+            skipped += 1;
+            continue;
+          }
+          if (wrote > 0) {
+            // Free-tier OTPM is tight (~1000). Pace requests so completions finish.
+            await new Promise((resolve) => setTimeout(resolve, 12_000));
+          }
+          const content = await this.writeLessonWithRetry({
+            courseTitle: request.course.title,
+            brief: request.brief,
+            moduleTitle: module.title,
+            lessonTitle: lesson.title,
+            lessonDescription: lesson.description,
+            language,
+            minutes: lesson.estimatedDurationMinutes,
+          });
+          if (!content) {
+            failed += 1;
+            this.logger.warn(`No content for lesson ${lesson.id} (${lesson.title})`);
+            continue;
+          }
+          await this.prisma.lesson.update({
+            where: { id: lesson.id },
+            data: {
+              mainContent: content.body,
+              description: content.summary || lesson.description,
+              learningObjectives:
+                content.objectives.length > 0 ? content.objectives : lesson.learningObjectives,
+            },
+          });
+          wrote += 1;
+        }
+      }
+
+      if (failed > 0) {
+        await this.prisma.courseGenerationRequest.update({
+          where: { id: requestId },
+          data: {
+            status: CourseGenerationStatus.FAILED,
+            statusMessage: `Generation incomplete via ${this.chat.providerLabel}: filled ${wrote}, already ready ${skipped}, still empty ${failed}. Retry to finish.`,
+            completedAt: new Date(),
+          },
+        });
+        return;
+      }
+
+      await this.prisma.courseGenerationRequest.update({
+        where: { id: requestId },
+        data: {
+          status: CourseGenerationStatus.COMPLETED,
+          statusMessage: `Content generated with ${this.chat.providerLabel}. Review the draft course before publishing.`,
+          completedAt: new Date(),
+        },
+      });
+    } catch (error) {
+      await this.prisma.courseGenerationRequest.update({
+        where: { id: requestId },
+        data: {
+          status: CourseGenerationStatus.FAILED,
+          statusMessage: `Generation failed: ${(error as Error).message}`,
+          completedAt: new Date(),
+        },
+      });
+      throw error;
+    }
+  }
+
+  private async writeLessonWithRetry(input: {
+    courseTitle: string;
+    brief: string;
+    moduleTitle: string;
+    lessonTitle: string;
+    lessonDescription: string | null;
+    language: Language;
+    minutes: number;
+  }): Promise<{ body: string; summary: string; objectives: string[] } | null> {
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      try {
+        const content = await this.writeLesson(input, attempt);
+        if (content?.body?.trim()) return content;
+      } catch (error) {
+        this.logger.warn(
+          `Lesson write attempt ${attempt} failed for "${input.lessonTitle}": ${(error as Error).message}`,
+        );
+        if (attempt < 2) {
+          await new Promise((resolve) => setTimeout(resolve, 15_000));
+        }
+      }
+    }
+    return null;
+  }
+
+  private async writeLesson(
+    input: {
+      courseTitle: string;
+      brief: string;
+      moduleTitle: string;
+      lessonTitle: string;
+      lessonDescription: string | null;
+      language: Language;
+      minutes: number;
+    },
+    attempt: number,
+  ): Promise<{ body: string; summary: string; objectives: string[] } | null> {
+    const wordTarget = Math.min(180, Math.max(90, input.minutes * 30));
+    const raw = await this.chat.complete(
+      [
+        {
+          role: 'system',
+          content:
+            input.language === Language.en
+              ? 'You write clear agricultural lesson text for Rwandan farmers. Never invent chemical doses. Reply with compact JSON only — keep the body under the word target so the JSON is complete.'
+              : 'Wandika amasomo y’ubuhinzi asobanutse ku bahinzi bo mu Rwanda. Ntushiremo ingano z’imiti. Subiza JSON gusa kandi igice cya body kibe gito kugira ngo JSON irangire.',
+        },
+        {
+          role: 'user',
+          content: `Course: ${input.courseTitle}
+Brief: ${input.brief.slice(0, 400)}
+Module: ${input.moduleTitle}
+Lesson: ${input.lessonTitle}
+Lesson hint: ${(input.lessonDescription || 'n/a').slice(0, 220)}
+Language: ${input.language}
+Target length: about ${wordTarget} words (attempt ${attempt})
+
+Return ONLY valid JSON (no markdown fences, no commentary):
+{"summary":"1-2 sentences","objectives":["obj1","obj2"],"body":"short markdown lesson with 3-5 practice steps"}`,
+        },
+      ],
+      // Stay under free-tier OTPM while leaving room for a complete JSON object.
+      { maxTokens: attempt === 1 ? 900 : 1100, temperature: 0.25 },
+    );
+    if (!raw) return null;
+    return this.parseLessonPayload(raw);
+  }
+
+  /** Prefer JSON; fall back to extracting a body field or using the raw markdown. */
+  private parseLessonPayload(
+    raw: string,
+  ): { body: string; summary: string; objectives: string[] } | null {
+    const cleaned = raw
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim();
+
+    const candidates = [cleaned];
+    const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    if (fenced?.[1]) candidates.unshift(fenced[1].trim());
+    const braced = cleaned.match(/\{[\s\S]*\}/);
+    if (braced?.[0]) candidates.push(braced[0]);
+
+    for (const candidate of candidates) {
+      try {
+        const parsed = JSON.parse(candidate) as {
+          summary?: string;
+          objectives?: string[];
+          body?: string;
+        };
+        const body = parsed.body?.trim();
+        if (!body) continue;
+        return {
+          body,
+          summary: parsed.summary?.trim() || '',
+          objectives: Array.isArray(parsed.objectives)
+            ? parsed.objectives.map((item) => String(item).trim()).filter(Boolean).slice(0, 6)
+            : [],
+        };
+      } catch {
+        // try next strategy
+      }
+    }
+
+    const bodyMatch = cleaned.match(/"body"\s*:\s*"((?:\\.|[^"\\])*)"/);
+    if (bodyMatch?.[1]) {
+      try {
+        const body = JSON.parse(`"${bodyMatch[1]}"`) as string;
+        if (body.trim()) return { body: body.trim(), summary: '', objectives: [] };
+      } catch {
+        // fall through
+      }
+    }
+
+    // Truncated JSON: salvage whatever text followed "body".
+    const salvage = cleaned.match(/"body"\s*:\s*"([\s\S]+)/);
+    if (salvage?.[1]) {
+      const body = salvage[1]
+        .replace(/\\n/g, '\n')
+        .replace(/\\"/g, '"')
+        .replace(/\\t/g, '\t')
+        .replace(/"\s*,?\s*"objectives"[\s\S]*$/i, '')
+        .replace(/"\s*\}\s*$/i, '')
+        .trim();
+      if (body.length > 80) return { body, summary: '', objectives: [] };
+    }
+
+    // Plain markdown fallback when the model ignored JSON instructions.
+    if (!cleaned.startsWith('{') && cleaned.length > 80) {
+      return { body: cleaned, summary: '', objectives: [] };
+    }
+
+    return null;
+  }
+}

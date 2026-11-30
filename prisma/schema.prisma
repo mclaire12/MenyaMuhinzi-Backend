@@ -239,6 +239,8 @@ model User {
   platformSettingsUpdated             PlatformSetting[]                @relation("PlatformSettingUpdatedBy")
   courseGenerationRequests            CourseGenerationRequest[]        @relation("CourseGenerationRequestedBy")
   facilitatorOwnedCourses             Course[]                         @relation("FacilitatorOwnedCourses")
+  teachingMaterialsCreated            TeachingMaterial[]               @relation("TeachingMaterialCreatedBy")
+  teachingMaterialGroupsPublished     TeachingMaterialGroup[]          @relation("TeachingMaterialGroupPublishedBy")
 
   @@index([status])
   @@index([createdAt])
@@ -584,6 +586,7 @@ model Crop {
   knowledgeSources  KnowledgeSourceCrop[]
   glossaryTerms     AgriculturalGlossaryTerm[]
   aiAssistants      AiAssistantCrop[]
+  teachingMaterials TeachingMaterial[]
 
   @@map("crops")
 }
@@ -634,8 +637,9 @@ model FacilitatorGroup {
   facilitator User                     @relation("FacilitatorGroupFacilitator", fields: [facilitatorId], references: [id], onDelete: Restrict)
   createdBy   User                     @relation("FacilitatorGroupCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
   crop        Crop                     @relation(fields: [cropId], references: [id], onDelete: Restrict)
-  members     FacilitatorGroupMember[]
-  courses     FacilitatorGroupCourse[]
+  members           FacilitatorGroupMember[]
+  courses           FacilitatorGroupCourse[]
+  teachingMaterials TeachingMaterialGroup[]
 
   @@index([facilitatorId, status])
   @@index([cropId])
@@ -2423,4 +2427,53 @@ model TelephonyChannelSetting {
   updatedBy User? @relation("TelephonyChannelSettingUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
 
   @@map("telephony_channel_settings")
+}
+
+// ---------------------------------------------------------------------------
+// Facilitator teaching materials (in-person session packs)
+// ---------------------------------------------------------------------------
+
+enum TeachingMaterialStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}
+
+model TeachingMaterial {
+  id              String                 @id @default(uuid()) @db.Uuid
+  title           String                 @db.VarChar(200)
+  topic           String                 @db.VarChar(500)
+  audience        String                 @db.VarChar(40)
+  durationMinutes Int
+  language        Language               @default(rw)
+  cropId          String?                @db.Uuid
+  /// Ordered sections: [{ id, title, body, kind? }]
+  sections        Json
+  status          TeachingMaterialStatus @default(DRAFT)
+  createdById     String                 @db.Uuid
+  createdAt       DateTime               @default(now())
+  updatedAt       DateTime               @updatedAt
+
+  crop      Crop?                   @relation(fields: [cropId], references: [id], onDelete: SetNull)
+  createdBy User                    @relation("TeachingMaterialCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  groups    TeachingMaterialGroup[]
+
+  @@index([createdById, status])
+  @@index([cropId])
+  @@map("teaching_materials")
+}
+
+model TeachingMaterialGroup {
+  materialId    String   @db.Uuid
+  groupId       String   @db.Uuid
+  publishedAt   DateTime @default(now())
+  publishedById String   @db.Uuid
+
+  material    TeachingMaterial @relation(fields: [materialId], references: [id], onDelete: Cascade)
+  group       FacilitatorGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  publishedBy User             @relation("TeachingMaterialGroupPublishedBy", fields: [publishedById], references: [id], onDelete: Restrict)
+
+  @@id([materialId, groupId])
+  @@index([groupId])
+  @@map("teaching_material_groups")
 }

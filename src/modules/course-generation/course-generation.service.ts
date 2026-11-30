@@ -18,6 +18,7 @@ import { AuditService } from '../audit/audit.service';
 import type { AuthenticatedUser } from '../auth/auth.types';
 import { assertActiveCrop } from '../crops/crop.lookup';
 import { RoleCode } from '../roles/rbac.constants';
+import { CourseGenerationFillerService } from './course-generation-filler.service';
 import type {
   ChapterOutlineDto,
   CourseGenerationResponseDto,
@@ -25,9 +26,9 @@ import type {
   ListCourseGenerationsQueryDto,
 } from './dto/course-generation.dto';
 
-/** Shown on new requests until the course-generation model is connected. */
+/** Shown when no free chat API key is configured yet. */
 export const WAITING_FOR_MODEL =
-  'Waiting for the course-generation model. The structure is saved; content is written once the AI model is connected.';
+  'Draft structure saved. Lesson text is written when GROQ_API_KEY or GEMINI_API_KEY is set.';
 
 const requestSelect = {
   id: true,
@@ -70,6 +71,7 @@ export class CourseGenerationService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
+    private readonly filler: CourseGenerationFillerService,
   ) {}
 
   async create(dto: CreateCourseGenerationDto, actor: AuthenticatedUser): Promise<CourseGenerationResponseDto> {
@@ -162,6 +164,7 @@ export class CourseGenerationService {
       );
       return request.id;
     });
+    this.filler.schedule(id);
     return this.findOne(id, actor);
   }
 
@@ -207,6 +210,37 @@ export class CourseGenerationService {
       entityType: 'CourseGenerationRequest',
       entityId: id,
     });
+    return this.findOne(id, actor);
+  }
+
+  /** Re-queues content fill after a failure, incomplete fill, or while waiting for a model key. */
+  async retry(id: string, actor: AuthenticatedUser): Promise<CourseGenerationResponseDto> {
+    const current = await this.findOne(id, actor);
+    if (
+      current.status !== CourseGenerationStatus.FAILED &&
+      current.status !== CourseGenerationStatus.PENDING &&
+      current.status !== CourseGenerationStatus.COMPLETED
+    ) {
+      throw new ConflictException(
+        `Only a pending, failed, or completed request can be retried (this one is ${current.status})`,
+      );
+    }
+    await this.prisma.courseGenerationRequest.update({
+      where: { id },
+      data: {
+        status: CourseGenerationStatus.PENDING,
+        statusMessage: 'Retrying lesson content generation…',
+        completedAt: null,
+        startedAt: null,
+      },
+    });
+    await this.audit.record({
+      actorId: actor.id,
+      action: 'course-generation.retry',
+      entityType: 'CourseGenerationRequest',
+      entityId: id,
+    });
+    this.filler.schedule(id);
     return this.findOne(id, actor);
   }
 

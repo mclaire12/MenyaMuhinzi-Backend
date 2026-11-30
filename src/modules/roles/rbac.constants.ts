@@ -96,6 +96,8 @@ export const Permission = {
   PlatformSettingsManage: 'platform-settings:manage',
   CourseGenerationsCreate: 'course-generations:create',
   CourseGenerationsRead: 'course-generations:read',
+  TeachingMaterialsRead: 'teaching-materials:read',
+  TeachingMaterialsManage: 'teaching-materials:manage',
 } as const;
 
 export type Permission = (typeof Permission)[keyof typeof Permission];
@@ -183,6 +185,8 @@ export const PERMISSION_DESCRIPTIONS: Record<Permission, string> = {
   'course-generations:create':
     'Request AI course generation (administrators: platform courses; facilitators: courses for their own groups)',
   'course-generations:read': 'View AI course generation requests and their status',
+  'teaching-materials:read': 'View teaching materials for own groups or authored packs',
+  'teaching-materials:manage': 'Create, generate, publish and archive teaching materials',
 };
 
 export interface RoleDefinition {
@@ -216,6 +220,7 @@ export const ROLE_DEFINITIONS: RoleDefinition[] = [
       Permission.CourseGenerationsRead,
       Permission.EnrollmentsRead,
       Permission.ProgressRead,
+      Permission.ProgressUpdate,
       Permission.AssessmentsRead,
       Permission.AssessmentsReview,
       Permission.KnowledgeRead,
@@ -225,6 +230,8 @@ export const ROLE_DEFINITIONS: RoleDefinition[] = [
       Permission.NotificationsManage,
       Permission.FacilitatorReportsRead,
       Permission.FacilitatorReportsExport,
+      Permission.TeachingMaterialsRead,
+      Permission.TeachingMaterialsManage,
     ],
   },
   {
@@ -243,6 +250,7 @@ export const ROLE_DEFINITIONS: RoleDefinition[] = [
       Permission.NotificationsRead,
       Permission.NotificationsManage,
       Permission.FarmerReportsRead,
+      Permission.TeachingMaterialsRead,
     ],
   },
   {
@@ -261,6 +269,7 @@ export const ROLE_DEFINITIONS: RoleDefinition[] = [
       Permission.NotificationsRead,
       Permission.NotificationsManage,
       Permission.FarmerReportsRead,
+      Permission.TeachingMaterialsRead,
     ],
   },
 ];

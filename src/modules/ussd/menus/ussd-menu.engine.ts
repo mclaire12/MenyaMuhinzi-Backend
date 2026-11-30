@@ -238,6 +238,10 @@ export function handleMenuInput(
 
   if (state.menuCode === 'LESSON_CONTENT') {
     if (trimmed === '0') return step('MAIN', state, undefined, context);
+    // Repeat the current page (same digit pattern farmers used before).
+    if (trimmed === '2' && context.lessonPage) {
+      return lessonStep(state, context);
+    }
     if (
       trimmed === '9' &&
       context.lessonPage &&
@@ -269,6 +273,16 @@ export function handleMenuInput(
               learningSessionId: state.learningSessionId,
             },
       };
+    }
+    // During a lesson, 7 opens assessments for this course when available.
+    if (trimmed === '7' && state.courseId) {
+      const assessments = context.assessments ?? [];
+      return listStep(
+        'ASSESSMENT_LIST',
+        { ...state, assessmentPage: 0, assessmentOptions: assessments },
+        assessments,
+        context,
+      );
     }
     if (trimmed === '1' && state.lessonId && !state.learningSessionId && !state.courseCompleted) {
       return lessonStep(state, context, { type: 'start-lesson', lessonId: state.lessonId });
@@ -442,8 +456,8 @@ function lessonStep(
   }
   const footer =
     state.language === 'rw'
-      ? `Paji ${context.lessonPage.page}/${context.lessonPage.total}. 9=Komeza 8=Rangiza 0=Menu`
-      : `Page ${context.lessonPage.page}/${context.lessonPage.total}. 9=Next 8=Done 0=Menu`;
+      ? `Paji ${context.lessonPage.page}/${context.lessonPage.total}. 9=Komeza 2=Subiramo 8=Rangiza 7=Ikizamini 0=Menu`
+      : `Page ${context.lessonPage.page}/${context.lessonPage.total}. 9=Next 2=Repeat 8=Done 7=Quiz 0=Menu`;
   return step(
     'LESSON_CONTENT',
     state,

@@ -53,7 +53,6 @@ import {
 @Public()
 @BffProtected()
 @UseGuards(BffGuard)
-@AuthRateLimit()
 @ApiUnauthorizedResponse({ type: ErrorResponseDto, description: 'Invalid BFF secret or session' })
 @ApiForbiddenResponse({ type: ErrorResponseDto, description: 'Browser request or inactive account' })
 export class WebSessionController {
@@ -64,6 +63,7 @@ export class WebSessionController {
   ) {}
 
   @Post()
+  @AuthRateLimit()
   @ApiOperation({
     summary: 'Create a browser web session',
     description:

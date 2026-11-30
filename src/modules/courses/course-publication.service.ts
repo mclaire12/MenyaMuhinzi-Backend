@@ -1,9 +1,44 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { CourseStatus, Prisma, PublicationScope, RecordStatus } from '../../generated/prisma/client';
+import {
+  ContentStatus,
+  CourseStatus,
+  Prisma,
+  PublicationScope,
+  RecordStatus,
+} from '../../generated/prisma/client';
 import { PrismaService } from '../../infrastructure/database/prisma.service';
 import type { AuthenticatedUser } from '../auth/auth.types';
 import { assertCanPublish, assertGenerationFinished } from './course-status.policy';
 import type { CoursePublicationResponseDto, PublishCourseDto } from './dto/publication.dto';
+
+/** Chapters/sub-chapters must be readable on web/USSD/IVR when the course goes live. */
+export async function publishCourseLearningStructure(
+  tx: Prisma.TransactionClient,
+  courseId: string,
+): Promise<void> {
+  await tx.courseModule.updateMany({
+    where: { courseId },
+    data: { status: ContentStatus.PUBLISHED },
+  });
+  await tx.lesson.updateMany({
+    where: { module: { courseId } },
+    data: { status: ContentStatus.PUBLISHED },
+  });
+}
+
+async function draftCourseLearningStructure(
+  tx: Prisma.TransactionClient,
+  courseId: string,
+): Promise<void> {
+  await tx.lesson.updateMany({
+    where: { module: { courseId }, status: ContentStatus.PUBLISHED },
+    data: { status: ContentStatus.DRAFT },
+  });
+  await tx.courseModule.updateMany({
+    where: { courseId, status: ContentStatus.PUBLISHED },
+    data: { status: ContentStatus.DRAFT },
+  });
+}
 
 const publicationSelect = {
   id: true,
@@ -84,6 +119,7 @@ export class CoursePublicationService {
           where: { id: courseId },
           data: { status: CourseStatus.PUBLISHED, publishedAt },
         });
+        await publishCourseLearningStructure(tx, courseId);
         return toPublication(publication);
       } catch (error) {
         if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
@@ -108,6 +144,7 @@ export class CoursePublicationService {
         where: { id: courseId },
         data: { status: CourseStatus.DRAFT, publishedAt: null },
       });
+      await draftCourseLearningStructure(tx, courseId);
       const publication = await tx.coursePublication.findFirstOrThrow({
         where: { courseId },
         orderBy: { publishedAt: 'desc' },

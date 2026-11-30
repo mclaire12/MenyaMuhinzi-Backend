@@ -6,6 +6,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { randomUUID } from 'node:crypto';
 import {
   LearningChannel,
   TelephonyEndReason,
@@ -15,13 +16,28 @@ import { FarmerIdentityService } from '../telephony/farmer-identity.service';
 import { TelephonyLearningService } from '../telephony/telephony-learning.service';
 import { TelephonySettingsService } from '../telephony/telephony-settings.service';
 import { TELEPHONY_CHANNEL } from '../telephony/telephony.constants';
-import type { IvrGatewayResponse } from './gateway/ivr-gateway.interfaces';
+import type {
+  IvrGatewayAdapter,
+  IvrGatewayResponse,
+  NormalizedIvrRequest,
+} from './gateway/ivr-gateway.interfaces';
 import { IvrGatewayRegistry } from './gateway/ivr-gateway.registry';
 import { handleIvrInput, initialIvrState } from './menus/ivr-menu.engine';
 import { IvrAudioService } from './ivr-audio.service';
 import { IvrSessionService } from './ivr-session.service';
 
 const MENU_PAGE_SIZE = 8;
+/** Max characters spoken as “audio” text on the in-app simulator. */
+const TEXT_LESSON_CHARS = 320;
+
+/** In-app phone simulator — never talks to a telecom network. */
+const SIMULATOR_ADAPTER: IvrGatewayAdapter = {
+  id: 'simulator',
+  isTestDouble: true,
+  verify: () => true,
+  parse: (body) => body as NormalizedIvrRequest,
+  format: (response) => response,
+};
 
 @Injectable()
 export class IvrGatewayService {
@@ -35,6 +51,42 @@ export class IvrGatewayService {
     private readonly config: ConfigService,
   ) {}
 
+  /**
+   * Staff phone-simulator turn. Uses real farmer identity, enrollments and progress
+   * without a telecom callback signature. Lessons play as spoken text when no audio
+   * provider is configured.
+   */
+  async simulate(input: {
+    phoneNumber: string;
+    digits?: string;
+    sessionId?: string;
+  }): Promise<{
+    sessionId: string;
+    message: string;
+    continueSession: boolean;
+    audioUnavailable: boolean;
+    farmer: { id: string; phoneNumber: string } | null;
+  }> {
+    const sessionId = input.sessionId?.trim() || randomUUID();
+    const farmer = await this.farmers.tryResolveByPhone(input.phoneNumber);
+    const formatted = (await this.runTurn(SIMULATOR_ADAPTER, {
+      providerSessionId: sessionId,
+      phoneNumber: input.phoneNumber,
+      digits: input.digits ?? '',
+      isNewSession: !input.sessionId?.trim(),
+      requestId: randomUUID(),
+    })) as IvrGatewayResponse;
+    return {
+      sessionId,
+      message: formatted.message,
+      continueSession: formatted.continueSession,
+      audioUnavailable: Boolean(formatted.audioUnavailable),
+      farmer: farmer
+        ? { id: farmer.actor.id, phoneNumber: farmer.phoneNumber }
+        : null,
+    };
+  }
+
   async handleCallback(
     providerId: string | undefined,
     headers: Record<string, string | string[] | undefined>,
@@ -45,7 +97,13 @@ export class IvrGatewayService {
     if (!secret || !adapter.verify({ headers, body }, secret)) {
       throw new UnauthorizedException('Invalid IVR callback signature');
     }
+    return this.runTurn(adapter, adapter.parse(body));
+  }
 
+  private async runTurn(
+    adapter: IvrGatewayAdapter,
+    request: NormalizedIvrRequest,
+  ): Promise<unknown> {
     const channel = await this.settings.get(TELEPHONY_CHANNEL.Ivr);
     if (!channel.isEnabled) {
       return adapter.format({
@@ -55,7 +113,6 @@ export class IvrGatewayService {
       });
     }
 
-    const request = adapter.parse(body);
     if (
       !request.providerSessionId ||
       request.providerSessionId.length > 128 ||
@@ -130,6 +187,8 @@ export class IvrGatewayService {
       throw new NotFoundException('IVR session not found');
     }
 
+    // Simulator uses text lessons when no voice provider is registered.
+    const textLessonMode = !this.audio.hasProvider;
     const state = this.sessions.parseState(session);
     const courses = await this.learning.listCourses(farmer.actor);
     const progressSummary = await this.learning.progressSummary(farmer.actor, state.language);
@@ -150,11 +209,12 @@ export class IvrGatewayService {
             (state.modulePage ?? 0) * MENU_PAGE_SIZE + Number.parseInt(input, 10) - 1
           ]
         : undefined;
-    const modules = selectedCourse?.activeEnrollment || selectedCourse?.completedEnrollment
-      ? await this.learning.listModules(selectedCourse.id, farmer.actor)
-      : state.courseId
-        ? await this.learning.listModules(state.courseId, farmer.actor)
-        : [];
+    const modules =
+      selectedCourse?.activeEnrollment || selectedCourse?.completedEnrollment
+        ? await this.learning.listModules(selectedCourse.id, farmer.actor)
+        : state.courseId
+          ? await this.learning.listModules(state.courseId, farmer.actor)
+          : [];
     const moduleId = selectedModule?.id ?? state.moduleId;
     const lessons = moduleId ? await this.learning.listLessons(moduleId, farmer.actor) : [];
 
@@ -164,7 +224,8 @@ export class IvrGatewayService {
       lessons,
       continuation: continuation ?? undefined,
       progressSummary,
-      audioAvailable: this.audio.hasProvider,
+      audioAvailable: this.audio.hasProvider || textLessonMode,
+      textLessonMode,
     });
 
     let learningSessionId = session.learningSessionId;
@@ -172,16 +233,42 @@ export class IvrGatewayService {
     if (step.action?.type === 'enroll') {
       await this.learning.enroll(step.action.courseId, farmer.actor);
     } else if (step.action?.type === 'play-lesson') {
-      audioCommand = await this.audio.buildLessonCommand(step.action.lessonId, step.state.language);
-      if (audioCommand.kind !== 'unavailable' && !step.state.courseCompleted) {
-        learningSessionId = await this.learning.startLesson(
+      if (textLessonMode) {
+        if (!step.state.courseCompleted) {
+          learningSessionId = await this.learning.startLesson(
+            step.action.lessonId,
+            LearningChannel.IVR,
+            farmer.actor,
+          );
+          step.state.learningSessionId = learningSessionId;
+        }
+        const page = await this.learning.lessonContentPage(
           step.action.lessonId,
-          LearningChannel.IVR,
+          1,
+          TEXT_LESSON_CHARS,
           farmer.actor,
         );
-        step.state.learningSessionId = learningSessionId;
+        const footer =
+          step.state.language === 'rw'
+            ? ' Kanda 1 gusubiramo, 2 kurangiza, 0 kuri menu.'
+            : ' Press 1 to repeat, 2 when finished, 0 for menu.';
+        step.message = `${page.title}. ${page.body}${footer}`;
+        audioCommand = { kind: 'unavailable', message: step.message };
       } else {
-        step.message = audioCommand.message ?? step.message;
+        audioCommand = await this.audio.buildLessonCommand(
+          step.action.lessonId,
+          step.state.language,
+        );
+        if (audioCommand.kind !== 'unavailable' && !step.state.courseCompleted) {
+          learningSessionId = await this.learning.startLesson(
+            step.action.lessonId,
+            LearningChannel.IVR,
+            farmer.actor,
+          );
+          step.state.learningSessionId = learningSessionId;
+        } else {
+          step.message = audioCommand.message ?? step.message;
+        }
       }
     } else if (step.action?.type === 'complete-lesson') {
       await this.learning.markLessonComplete(
@@ -214,9 +301,9 @@ export class IvrGatewayService {
     }
 
     const response: IvrGatewayResponse = {
-      message: audioCommand?.message ?? step.message,
+      message: step.message,
       continueSession: step.continueSession,
-      audioUnavailable: audioCommand?.kind === 'unavailable' || !this.audio.hasProvider,
+      audioUnavailable: textLessonMode || audioCommand?.kind === 'unavailable' || !this.audio.hasProvider,
       audioCommand,
     };
     return adapter.format(response);

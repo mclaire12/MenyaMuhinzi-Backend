@@ -51,6 +51,8 @@ export interface IvrMenuContext {
   continuation?: { courseId: string; lessonId: string };
   progressSummary: string;
   audioAvailable: boolean;
+  /** When true, lessons are spoken as text (phone simulator / no voice provider). */
+  textLessonMode?: boolean;
 }
 
 const PAGE_SIZE = 8;
@@ -250,13 +252,15 @@ function playStep(state: IvrSessionState, context: IvrMenuContext): IvrMenuStep 
       playLesson: true,
     };
   }
+  const prompt = context.textLessonMode
+    ? state.language === 'rw'
+      ? 'Isomo ririmo gusomwa. Kanda 1 gusubiramo, 2 kurangiza, 0 gusubira kuri menu.'
+      : 'Lesson text is ready. Press 1 to repeat, 2 when finished, or 0 for the menu.'
+    : state.language === 'rw'
+      ? 'Isomo ririmo gukinwa. Kanda 1 kurisubiramo, 2 kurangiza, 0 gusubira kuri menu.'
+      : 'Lesson audio requested. Press 1 to repeat, 2 when finished, or 0 for the menu.';
   return {
-    ...result(
-      state,
-      state.language === 'rw'
-        ? 'Isomo ririmo gukinwa. Kanda 1 kurisubiramo, 2 kurangiza, 0 gusubira kuri menu.'
-        : 'Lesson audio requested. Press 1 to repeat, 2 when finished, or 0 for the menu.',
-    ),
+    ...result(state, prompt),
     playLesson: true,
     action: state.lessonId ? { type: 'play-lesson', lessonId: state.lessonId } : undefined,
   };

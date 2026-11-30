@@ -90,9 +90,13 @@ export class TelephonyLearningService {
   }
 
   async listModules(courseId: string, actor: AuthenticatedUser): Promise<TelephonyModuleOption[]> {
-    await this.courses.findOne(courseId, actor);
+    const course = await this.courses.findOne(courseId, actor);
+    // Published courses must expose their chapters even if structure rows lagged in DRAFT.
     return this.prisma.courseModule.findMany({
-      where: { courseId, status: ContentStatus.PUBLISHED },
+      where: {
+        courseId,
+        ...(course.status === CourseStatus.PUBLISHED ? {} : { status: ContentStatus.PUBLISHED }),
+      },
       select: { id: true, title: true },
       orderBy: { displayOrder: 'asc' },
     });
@@ -101,12 +105,21 @@ export class TelephonyLearningService {
   async listLessons(moduleId: string, actor: AuthenticatedUser): Promise<TelephonyLessonOption[]> {
     const module = await this.prisma.courseModule.findUnique({
       where: { id: moduleId },
-      select: { courseId: true, status: true },
+      select: {
+        courseId: true,
+        status: true,
+        course: { select: { status: true } },
+      },
     });
-    if (!module || module.status !== ContentStatus.PUBLISHED) return [];
+    if (!module) return [];
     await this.courses.findOne(module.courseId, actor);
     return this.prisma.lesson.findMany({
-      where: { moduleId, status: ContentStatus.PUBLISHED },
+      where: {
+        moduleId,
+        ...(module.course.status === CourseStatus.PUBLISHED
+          ? {}
+          : { status: ContentStatus.PUBLISHED }),
+      },
       select: { id: true, title: true },
       orderBy: { displayOrder: 'asc' },
     });
@@ -125,13 +138,20 @@ export class TelephonyLearningService {
       where: { id: lessonId },
       select: {
         status: true,
-        module: { select: { status: true, courseId: true } },
+        module: {
+          select: {
+            status: true,
+            courseId: true,
+            course: { select: { status: true } },
+          },
+        },
       },
     });
+    if (!lesson) throw new NotFoundException('Lesson not found');
+    const courseLive = lesson.module.course.status === CourseStatus.PUBLISHED;
     if (
-      !lesson ||
-      lesson.status !== ContentStatus.PUBLISHED ||
-      lesson.module.status !== ContentStatus.PUBLISHED
+      !courseLive &&
+      (lesson.status !== ContentStatus.PUBLISHED || lesson.module.status !== ContentStatus.PUBLISHED)
     ) {
       throw new NotFoundException('Lesson not found');
     }
@@ -276,7 +296,9 @@ export class TelephonyLearningService {
         userId: actor.id,
         courseId: { in: activeCourses.map((enrollment) => enrollment.courseId) },
         status: { in: [LessonProgressStatus.IN_PROGRESS, LessonProgressStatus.NOT_STARTED] },
-        lesson: { status: ContentStatus.PUBLISHED, module: { status: ContentStatus.PUBLISHED } },
+        lesson: {
+          module: { course: { status: CourseStatus.PUBLISHED } },
+        },
       },
       orderBy: { lastAccessedAt: 'desc' },
       select: { lessonId: true, courseId: true },

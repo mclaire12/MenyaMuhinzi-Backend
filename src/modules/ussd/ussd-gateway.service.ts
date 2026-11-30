@@ -6,6 +6,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { randomUUID } from 'node:crypto';
 import {
   LearningChannel,
   TelephonyEndReason,
@@ -15,10 +16,23 @@ import { FarmerIdentityService } from '../telephony/farmer-identity.service';
 import { TelephonyLearningService } from '../telephony/telephony-learning.service';
 import { TelephonySettingsService } from '../telephony/telephony-settings.service';
 import { TELEPHONY_CHANNEL } from '../telephony/telephony.constants';
-import type { UssdGatewayAdapter, UssdGatewayResponse } from './gateway/ussd-gateway.interfaces';
+import type {
+  NormalizedUssdRequest,
+  UssdGatewayAdapter,
+  UssdGatewayResponse,
+} from './gateway/ussd-gateway.interfaces';
 import { UssdGatewayRegistry } from './gateway/ussd-gateway.registry';
 import { handleMenuInput, initialState } from './menus/ussd-menu.engine';
 import { UssdSessionService } from './ussd-session.service';
+
+/** In-app phone simulator — never talks to a telecom network. */
+const SIMULATOR_ADAPTER: UssdGatewayAdapter = {
+  id: 'simulator',
+  isTestDouble: true,
+  verify: () => true,
+  parse: (body) => body as NormalizedUssdRequest,
+  format: (response) => response,
+};
 
 @Injectable()
 export class UssdGatewayService {
@@ -31,6 +45,40 @@ export class UssdGatewayService {
     private readonly config: ConfigService,
   ) {}
 
+  /**
+   * Staff phone-simulator turn. Uses real farmer identity, enrollments and progress
+   * without a telecom callback signature.
+   */
+  async simulate(input: {
+    phoneNumber: string;
+    text?: string;
+    sessionId?: string;
+  }): Promise<{
+    sessionId: string;
+    message: string;
+    continueSession: boolean;
+    farmer: { id: string; fullName?: string; phoneNumber: string } | null;
+  }> {
+    const sessionId = input.sessionId?.trim() || randomUUID();
+    const farmer = await this.farmers.tryResolveByPhone(input.phoneNumber);
+    const result = await this.runTurn(SIMULATOR_ADAPTER, {
+      providerSessionId: sessionId,
+      phoneNumber: input.phoneNumber,
+      text: input.text ?? '',
+      isNewSession: !input.sessionId?.trim(),
+      requestId: randomUUID(),
+    });
+    const formatted = result.formatted as UssdGatewayResponse;
+    return {
+      sessionId,
+      message: formatted.message,
+      continueSession: formatted.continueSession,
+      farmer: farmer
+        ? { id: farmer.actor.id, phoneNumber: farmer.phoneNumber }
+        : null,
+    };
+  }
+
   async handleCallback(
     providerId: string | undefined,
     headers: Record<string, string | string[] | undefined>,
@@ -42,6 +90,14 @@ export class UssdGatewayService {
       throw new UnauthorizedException('Invalid USSD callback signature');
     }
 
+    const request = adapter.parse(body);
+    return this.runTurn(adapter, request);
+  }
+
+  private async runTurn(
+    adapter: UssdGatewayAdapter,
+    request: NormalizedUssdRequest,
+  ): Promise<{ formatted: unknown; providerId: string }> {
     const channel = await this.settings.get(TELEPHONY_CHANNEL.Ussd);
     if (!channel.isEnabled) {
       const response: UssdGatewayResponse = {
@@ -50,8 +106,6 @@ export class UssdGatewayService {
       };
       return { formatted: adapter.format(response), providerId: adapter.id };
     }
-
-    const request = adapter.parse(body);
     if (
       !request.providerSessionId ||
       request.providerSessionId.length > 128 ||
@@ -129,7 +183,10 @@ export class UssdGatewayService {
     const courses = await this.learning.listCourses(farmer.actor);
     const progressSummary = await this.learning.progressSummary(farmer.actor, state.language);
     const assessments =
-      state.courseId && (state.menuCode === 'MAIN' || state.menuCode === 'ASSESSMENT_LIST')
+      state.courseId &&
+      (state.menuCode === 'MAIN' ||
+        state.menuCode === 'ASSESSMENT_LIST' ||
+        state.menuCode === 'LESSON_CONTENT')
         ? await this.learning.listAssessments(state.courseId, farmer.actor)
         : [];
     const continuation =
@@ -140,7 +197,9 @@ export class UssdGatewayService {
     const selectedCourse =
       (state.menuCode === 'COURSE_LIST' || state.menuCode === 'MY_COURSES') && input
         ? (state.menuCode === 'MY_COURSES'
-            ? courses.filter((course) => course.activeEnrollment)
+            ? courses.filter(
+                (course) => course.activeEnrollment || course.completedEnrollment,
+              )
             : courses)[(state.coursePage ?? 0) * 8 + Number.parseInt(input, 10) - 1]
         : undefined;
     const selectedModule =
