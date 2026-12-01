@@ -139,41 +139,6 @@ export class TelephonyLearningService {
     return [...byId.values()].sort((a, b) => a.title.localeCompare(b.title, 'rw'));
   }
 
-  async answerFarmerQuestion(input: {
-    question: string;
-    lessonTitle: string;
-    lessonBody: string;
-    language: Language;
-    chat: { complete: (messages: { role: 'system' | 'user'; content: string }[], options?: { maxTokens?: number; temperature?: number }) => Promise<string | null> };
-  }): Promise<string> {
-    const language = input.language === Language.rw ? 'Kinyarwanda' : 'English';
-    const answer = await input.chat.complete(
-      [
-        {
-          role: 'system',
-          content:
-            input.language === Language.rw
-              ? "Uri umwarimukazi w'ubuhinzi uvugana n'abahinzi bo mu Rwanda kuri telefoni. Subiza mu Kinyarwanda kiboneye kandi cyoroshye, nk'uko Abanyarwanda bavuga mu cyaro: nta magambo y'Icyongereza, nta rutonde, nta nyenyeri cyangwa imitwe. Igisubizo kizasomwa mu ijwi: andika interuro 2 kugeza kuri 4 zuzuye. Shingira ku isomo; niba isomo ritabivuga, koresha ubumenyi bw'ubuhinzi bwizewe. Ntutange ingano z'imiti. Niba utabizi neza, saba umuhinzi kubaza umufashamyumvire we."
-              : 'You are a female agricultural teacher talking to Rwandan farmers by phone. Your reply is read aloud: 2-4 plain full sentences, no lists, asterisks or headings. Base it on the lesson; if the lesson does not cover it, use reliable general farming knowledge. Never invent chemical doses. If unsure, suggest asking their facilitator.',
-        },
-        {
-          role: 'user',
-          content: `Language: ${language}
-Lesson: ${input.lessonTitle}
-Lesson notes:
-${input.lessonBody.slice(0, 1800)}
-
-Farmer question: ${input.question}`,
-        },
-      ],
-      { maxTokens: 350, temperature: 0.3 },
-    );
-    if (answer?.trim()) return answer.trim();
-    return input.language === Language.rw
-      ? 'Ntabwo nabashije kubona igisubizo. Gerageza nanone cyangwa uhamagare umufashamyumvire wawe.'
-      : 'I could not find an answer. Please try again or contact your facilitator.';
-  }
-
   async listModules(courseId: string, actor: AuthenticatedUser): Promise<TelephonyModuleOption[]> {
     const course = await this.courses.findOne(courseId, actor);
     // Published courses must expose their chapters even if structure rows lagged in DRAFT.

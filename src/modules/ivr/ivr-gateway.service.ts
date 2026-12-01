@@ -12,6 +12,7 @@ import {
   TelephonyEndReason,
   TelephonySessionStatus,
 } from '../../generated/prisma/client';
+import { AiConversationsService } from '../ai/conversations/ai-conversations.service';
 import { FreeChatClient } from '../ai/providers/free-chat.client';
 import { GeminiSpeechService } from '../ai/providers/gemini-speech.service';
 import { FarmerIdentityService } from '../telephony/farmer-identity.service';
@@ -40,7 +41,13 @@ import {
   returnStep,
   type LessonCallStep,
 } from './menus/ivr-lesson-call';
+import { lessonPlainText } from '../telephony/lesson-speech';
 import { generateVoiceQuiz, gradeVoiceAnswer, heardLessonText } from '../telephony/voice-quiz';
+
+/** The answer as the voice reads it: the same words, without formatting symbols. */
+function spokenAnswer(answer: string): string {
+  return lessonPlainText(answer) || answer;
+}
 import { IvrAudioService } from './ivr-audio.service';
 import { IvrSessionService } from './ivr-session.service';
 
@@ -66,6 +73,7 @@ export class IvrGatewayService {
     private readonly audio: IvrAudioService,
     private readonly chat: FreeChatClient,
     private readonly speech: GeminiSpeechService,
+    private readonly conversations: AiConversationsService,
     private readonly config: ConfigService,
   ) {}
 
@@ -395,16 +403,31 @@ export class IvrGatewayService {
       learningSessionId = null;
       step.state.learningSessionId = undefined;
     } else if (action?.type === 'ask-question') {
+      // Same assistant, knowledge base, prompts and answer format as the smartphone chat.
+      // One answer: shown as text (voiceReply) and spoken in the call (its words only).
       const playback = await playbackFor(action.lessonId);
-      const answer = await this.learning.answerFarmerQuestion({
-        question: action.question,
-        lessonTitle: playback.title,
-        lessonBody: heardLessonText(playback.parts),
-        language,
-        chat: kinyarwandaChat,
-      });
+      const asked = await this.conversations
+        .askNow({
+          actor: farmer.actor,
+          question: action.question,
+          language,
+          title: `${language === 'rw' ? 'Ikibazo mu ihamagara' : 'Call question'}: ${playback.title}`,
+          lessonId: action.lessonId,
+          conversationId: step.state.aiConversationId,
+        })
+        .catch(() => ({ conversationId: null, answer: null }));
+      const answer = asked.answer ?? callText(language).noAnswer;
       voiceReply = answer;
-      step = this.fromCall(askMoreStep({ ...step.state, unclearCount: 0 }, answer));
+      step = this.fromCall(
+        askMoreStep(
+          {
+            ...step.state,
+            unclearCount: 0,
+            aiConversationId: asked.conversationId ?? step.state.aiConversationId,
+          },
+          spokenAnswer(answer),
+        ),
+      );
     } else if (action?.type === 'start-voice-quiz') {
       const playback = await playbackFor(action.lessonId);
       const heardText = heardLessonText(playback.parts, action.heardPartIndex);

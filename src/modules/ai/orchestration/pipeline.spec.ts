@@ -63,6 +63,45 @@ describe('TemplatePromptAssembler', () => {
       { role: 'user', content: 'Earlier question' },
       { role: 'user', content: 'How often should I water?' },
     ]);
+    // Approved knowledge is placed once, where the template asks for it.
+    expect(prompt.system.match(/\[1\] Excerpt/g)).toHaveLength(1);
+  });
+
+  const farmerPrompt = (variables: Record<string, string>) =>
+    assembler.assemble({
+      parts: [{ promptVersionId: 'p1', templateCode: 'SYS', content: "Uri umufasha w'ubuhinzi." }],
+      policies: [],
+      variables,
+      history: [],
+      question: 'Ni izihe ndwara zikunze kwibasira amashu?',
+    });
+
+  it('always adds the shared answer format (direct answer, key points, advice, warning, follow-up)', () => {
+    const system = farmerPrompt({ language: 'Kinyarwanda' }).system;
+    expect(system).toContain('Answer format');
+    expect(system).toContain('1. Direct answer');
+    expect(system).toContain('2. Key points');
+    expect(system).toContain('> **Inama:**');
+    expect(system).toContain('> **Icyitonderwa:**');
+    expect(system).toContain('At most 120 words');
+    expect(system).toContain("umujyanama w'ubuhinzi cyangwa agronome");
+    expect(farmerPrompt({ language: 'English' }).system).toContain('> **Advice:**');
+  });
+
+  it('adds approved knowledge and the lesson even when the template has no placeholder for them', () => {
+    const system = farmerPrompt({
+      language: 'Kinyarwanda',
+      context: '[1] Amashu: indwara ya black rot',
+      lessonContext: 'Kurwanya indwara z’amashu\nKoresha imbuto nzima.',
+    }).system;
+    expect(system).toContain(
+      'Approved knowledge (answer from it and cite it):\n[1] Amashu: indwara ya black rot',
+    );
+    expect(system).toContain('The lesson the farmer is studying');
+    expect(system).toContain('Koresha imbuto nzima.');
+    expect(farmerPrompt({ language: 'Kinyarwanda', context: '' }).system).not.toContain(
+      'Approved knowledge',
+    );
   });
 });
 

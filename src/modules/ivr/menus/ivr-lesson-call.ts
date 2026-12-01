@@ -108,6 +108,8 @@ export interface LessonCallState {
   lessonFinished?: boolean;
   /** False once we know the course has no lesson after this one. */
   hasNextLesson?: boolean;
+  /** The farmer's AI conversation for questions asked in this call (keeps follow-ups in context). */
+  aiConversationId?: string;
 }
 
 export type LessonCallAction =
@@ -159,6 +161,8 @@ const text = {
     restart: 'Reka dusubiremo isomo kuva mu ntangiriro.',
     askNow: 'Baza ikibazo cyawe.',
     noQuestion: 'Ntitwumvise ikibazo.',
+    noAnswer:
+      "Ntabwo nabashije kubona igisubizo cyizewe ubu. Baza umujyanama w'ubuhinzi cyangwa agronome, cyangwa ugerageze nyuma.",
     anotherQuestion: 'Ese hari ikindi kibazo ufite?',
     thinking: 'Tegereza gato, turimo gushaka igisubizo.',
     preparingQuiz: 'Tegereza gato, turimo gutegura ibibazo.',
@@ -243,6 +247,8 @@ const text = {
     restart: "Let's repeat the lesson from the beginning.",
     askNow: 'Ask your question.',
     noQuestion: 'We did not hear a question.',
+    noAnswer:
+      'I could not find a reliable answer right now. Please ask an agronomist or extension officer, or try again later.',
     anotherQuestion: 'Do you have another question?',
     thinking: 'Please wait, we are finding the answer.',
     preparingQuiz: 'Please wait, we are preparing the questions.',
@@ -446,6 +452,7 @@ function base(state: LessonCallState): LessonCallState {
     heardPartIndex: state.heardPartIndex,
     lessonFinished: state.lessonFinished,
     hasNextLesson: state.hasNextLesson,
+    aiConversationId: state.aiConversationId,
   };
 }
 

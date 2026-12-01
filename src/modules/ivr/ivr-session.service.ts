@@ -204,6 +204,7 @@ export class IvrSessionService {
       afterSilence: raw.afterSilence,
       lessonFinished: raw.lessonFinished,
       hasNextLesson: raw.hasNextLesson,
+      aiConversationId: raw.aiConversationId,
     };
   }
 }

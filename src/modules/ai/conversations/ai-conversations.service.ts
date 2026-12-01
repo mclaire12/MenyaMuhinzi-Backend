@@ -5,7 +5,12 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { paginated, paginationArgs, type Paginated } from '../../../common/dto/pagination.dto';
-import { AiConversationStatus, AiMessageRole, Prisma } from '../../../generated/prisma/client';
+import {
+  AiConversationStatus,
+  AiMessageRole,
+  Language,
+  Prisma,
+} from '../../../generated/prisma/client';
 import { PrismaService } from '../../../infrastructure/database/prisma.service';
 import { AuditService } from '../../audit/audit.service';
 import type { AuthenticatedUser } from '../../auth/auth.types';
@@ -23,6 +28,7 @@ import type {
   RenameConversationDto,
   StartConversationDto,
 } from '../dto/conversation.dto';
+import { MESSAGE_MAX_CHARS } from '../dto/conversation.dto';
 import { AiOrchestratorService } from '../orchestration/ai-orchestrator.service';
 import {
   conversationInclude,
@@ -140,10 +146,16 @@ export class AiConversationsService {
    * Stores the user's message and an AI request for it, then queues the request. No answer
    * is produced while no AI provider is configured; the response says so explicitly.
    */
+  /**
+   * Adds the farmer's message and runs the assistant pipeline (approved knowledge, prompts,
+   * safety policies, provider, validation). `queue` (the app) answers in the background;
+   * `inline` (phone calls, where the farmer is waiting) runs the same pipeline right away.
+   */
   async postMessage(
     id: string,
     dto: PostMessageDto,
     actor: AuthenticatedUser,
+    run: 'queue' | 'inline' = 'queue',
   ): Promise<PostMessageResponseDto> {
     const conversation = await this.requireOwn(id, actor);
     if (dto.clientRequestId) {
@@ -192,7 +204,10 @@ export class AiConversationsService {
             promptVersionId: plan.promptVersionIds[0] ?? null,
             promptVersionIds: plan.promptVersionIds,
             policyVersionIds: plan.policyVersionIds,
-            metadata: { assistantVersion: assistant.currentVersion },
+            metadata: {
+              assistantVersion: assistant.currentVersion,
+              ...(dto.lessonId ? { lessonId: dto.lessonId } : {}),
+            },
           },
           select: { id: true },
         });
@@ -210,7 +225,15 @@ export class AiConversationsService {
       throw error;
     }
 
-    await this.orchestrator.dispatch(created.requestId, plan);
+    if (run === 'inline' && plan.configurationId) {
+      try {
+        await this.orchestrator.execute(created.requestId, { attempt: 1, maxAttempts: 1 });
+      } catch {
+        // execute records permanent failures itself; nothing else to do for a live call.
+      }
+    } else {
+      await this.orchestrator.dispatch(created.requestId, plan);
+    }
     const [message, request] = await Promise.all([
       this.prisma.aiMessage.findUniqueOrThrow({
         where: { id: created.messageId },
@@ -227,6 +250,57 @@ export class AiConversationsService {
       execution: this.notice(plan.providerConfigured),
       duplicate: false,
     };
+  }
+
+  /**
+   * A farmer's question from a phone call (IVR), answered by the same assistant, prompts,
+   * knowledge and answer format as the smartphone chat. The question and answer are kept in
+   * the farmer's conversation like any chat. Returns null when no answer could be produced.
+   */
+  async askNow(input: {
+    actor: AuthenticatedUser;
+    question: string;
+    language: Language;
+    title: string;
+    lessonId?: string;
+    conversationId?: string;
+  }): Promise<{ conversationId: string | null; answer: string | null }> {
+    const assistant = await this.assistants.firstAvailable(input.actor);
+    if (!assistant) return { conversationId: null, answer: null };
+    let conversationId: string | undefined;
+    if (input.conversationId) {
+      const existing = await this.prisma.aiConversation.findFirst({
+        where: {
+          id: input.conversationId,
+          userId: input.actor.id,
+          status: AiConversationStatus.ACTIVE,
+        },
+        select: { id: true },
+      });
+      conversationId = existing?.id;
+    }
+    if (!conversationId) {
+      const title = input.title.slice(0, 200);
+      const started = await this.start(
+        { assistantId: assistant.id, title, language: input.language },
+        input.actor,
+      ).catch(() => this.start({ assistantId: assistant.id, title }, input.actor));
+      conversationId = started.id;
+    }
+    const posted = await this.postMessage(
+      conversationId,
+      {
+        content: input.question.slice(0, MESSAGE_MAX_CHARS),
+        ...(input.lessonId ? { lessonId: input.lessonId } : {}),
+      },
+      input.actor,
+      'inline',
+    );
+    const request = await this.prisma.aiRequest.findUnique({
+      where: { id: posted.request.id },
+      select: { assistantMessage: { select: { content: true } } },
+    });
+    return { conversationId, answer: request?.assistantMessage?.content?.trim() || null };
   }
 
   // ------------------------------------------------------------------ admin oversight

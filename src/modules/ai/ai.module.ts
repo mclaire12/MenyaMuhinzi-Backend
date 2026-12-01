@@ -82,6 +82,6 @@ import { AiUsageService } from './usage/ai-usage.service';
     { provide: PROMPT_ASSEMBLER, useClass: TemplatePromptAssembler },
     { provide: RESPONSE_VALIDATOR, useClass: BasicResponseValidator },
   ],
-  exports: [AiOrchestratorService, FreeChatClient, GeminiSpeechService],
+  exports: [AiOrchestratorService, AiConversationsService, FreeChatClient, GeminiSpeechService],
 })
 export class AiModule {}

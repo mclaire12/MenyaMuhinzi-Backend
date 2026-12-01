@@ -11,11 +11,14 @@ import {
   AiUsageStatus,
   AiValidationStatus,
   Language,
+  ContentStatus,
+  CourseStatus,
   Prisma,
   RecordStatus,
   type AiModel,
 } from '../../../generated/prisma/client';
 import { PrismaService } from '../../../infrastructure/database/prisma.service';
+import { lessonPlainText } from '../../telephony/lesson-speech';
 import { QueueName } from '../../../infrastructure/queue/queue.constants';
 import {
   AiErrorCode,
@@ -72,6 +75,9 @@ const executionInclude = {
   userMessage: true,
   modelConfiguration: { include: { primaryModel: true, fallbackModel: true } },
 } satisfies Prisma.AiRequestInclude;
+
+/** Lesson text given to the assistant as context (title, summary and plain content). */
+const LESSON_CONTEXT_MAX_CHARS = 2000;
 
 const LANGUAGE_NAMES: Record<Language, string> = { rw: 'Kinyarwanda', en: 'English' };
 
@@ -227,10 +233,11 @@ export class AiOrchestratorService {
       });
     }
 
-    const [parts, policies, history] = await Promise.all([
+    const [parts, policies, history, lessonContext] = await Promise.all([
       this.loadPromptParts(request.promptVersionIds),
       this.loadPolicies(request.policyVersionIds),
       this.loadHistory(request.conversationId, request.userMessage.sequence),
+      this.loadLessonContext(request.metadata),
     ]);
     const prompt = this.assembler.assemble({
       parts,
@@ -246,6 +253,7 @@ export class AiOrchestratorService {
         language: LANGUAGE_NAMES[request.userMessage.language],
         crops: assistant.crops.map((link) => link.crop.nameEn).join(', '),
         context: context.text,
+        lessonContext,
       },
       history,
       question: request.userMessage.content,
@@ -523,6 +531,28 @@ export class AiOrchestratorService {
       currency: estimatedCost ? currency : null,
       status: reported ? AiUsageStatus.RECORDED : AiUsageStatus.NOT_AVAILABLE,
     };
+  }
+
+  /** Text of the lesson named in the request (published lessons of published courses only). */
+  private async loadLessonContext(metadata: Prisma.JsonValue): Promise<string> {
+    const lessonId =
+      metadata && typeof metadata === 'object' && !Array.isArray(metadata)
+        ? (metadata as Record<string, unknown>).lessonId
+        : undefined;
+    if (typeof lessonId !== 'string') return '';
+    const lesson = await this.prisma.lesson.findFirst({
+      where: {
+        id: lessonId,
+        status: ContentStatus.PUBLISHED,
+        module: { course: { status: CourseStatus.PUBLISHED } },
+      },
+      select: { title: true, description: true, mainContent: true },
+    });
+    if (!lesson) return '';
+    const text = [lesson.description ?? '', lessonPlainText(lesson.mainContent)]
+      .filter(Boolean)
+      .join(' ');
+    return `${lesson.title}\n${text}`.slice(0, LESSON_CONTEXT_MAX_CHARS);
   }
 
   private async loadPromptParts(ids: string[]) {

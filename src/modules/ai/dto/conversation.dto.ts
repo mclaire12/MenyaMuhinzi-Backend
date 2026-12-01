@@ -97,6 +97,15 @@ export class PostMessageDto {
     message: 'clientRequestId may contain letters, digits, ".", "_", ":" and "-"',
   })
   clientRequestId?: string;
+
+  @ApiPropertyOptional({
+    format: 'uuid',
+    description:
+      'Lesson the farmer is studying. Its published text is given to the assistant as context (same for app and phone calls).',
+  })
+  @IsOptional()
+  @IsUUID()
+  lessonId?: string;
 }
 
 export class AssistantRefDto {

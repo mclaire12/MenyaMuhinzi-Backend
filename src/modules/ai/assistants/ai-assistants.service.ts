@@ -313,6 +313,18 @@ export class AiAssistantsService {
     );
   }
 
+  /**
+   * The assistant a farmer gets by default — the first one listed by `listAvailable` (the
+   * smartphone app opens the same one), so phone calls and the app use the same assistant.
+   */
+  async firstAvailable(actor: AuthenticatedUser): Promise<{ id: string } | null> {
+    return this.prisma.aiAssistant.findFirst({
+      where: this.availableWhere(actor),
+      orderBy: [{ name: 'asc' }, { id: 'asc' }],
+      select: { id: true },
+    });
+  }
+
   async findAvailable(id: string, actor: AuthenticatedUser): Promise<AiAssistantSummaryDto> {
     const row = await this.prisma.aiAssistant.findFirst({
       where: { id, ...this.availableWhere(actor) },
