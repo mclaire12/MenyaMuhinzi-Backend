@@ -45,10 +45,10 @@ import {
   GroupMemberResponseDto,
   ListFacilitatorGroupsQueryDto,
   ListGroupMembersQueryDto,
+  RegisterGroupMemberDto,
   UpdateFacilitatorGroupDto,
 } from './dto/facilitator-group.dto';
 import { FacilitatorGroupsService } from './facilitator-groups.service';
-import { FarmerRegistrationFieldsDto } from '../farmers/dto/farmer.dto';
 import {
   GroupMemberRegistrationService,
   type ImportResult,
@@ -188,13 +188,13 @@ export class FacilitatorGroupsController {
   @ApiOperation({
     summary: 'Register a new farmer directly into a group',
     description:
-      'Creates an active farmer account (listed under Users for administrators), adds it to the group and emails the verification link and code. **Admin, or the assigned facilitator.**',
+      'Creates an active farmer account with the given password (stored hashed; listed under Users for administrators), adds it to the group and emails the verification link and code. **Admin, or the assigned facilitator.**',
   })
   @ApiCreatedResponse({ description: 'The new member and whether the verification email was sent' })
   @ApiConflictResponse({ type: ErrorResponseDto, description: 'Phone number or email already registered, or the group is inactive' })
   registerMember(
     @Param('id', ParseUUIDPipe) id: string,
-    @Body() dto: FarmerRegistrationFieldsDto,
+    @Body() dto: RegisterGroupMemberDto,
     @CurrentUser() actor: AuthenticatedUser,
   ): Promise<RegisteredMember> {
     return this.registration.register(id, dto, actor);

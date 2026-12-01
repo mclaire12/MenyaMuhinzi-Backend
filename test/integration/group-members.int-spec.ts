@@ -1,4 +1,5 @@
 import ExcelJS from 'exceljs';
+import { PasswordHasher } from '../../src/modules/auth/services/password-hasher.service';
 import { RoleCode } from '../../src/modules/roles/rbac.constants';
 import {
   API,
@@ -45,6 +46,7 @@ describe('Facilitator group members: register, import and search (integration)',
     fullName: 'Mukeshimana Vestine',
     phoneNumber: '0788555100',
     email: 'vestine@example.rw',
+    password: 'Umuhinzi2026',
     farmerType: 'BASIC_PHONE',
     farmerCategory: 'SMALLHOLDER',
     preferredLanguage: 'rw',
@@ -74,6 +76,11 @@ describe('Facilitator group members: register, import and search (integration)',
       include: { roles: { include: { role: true } }, location: true, farmerProfile: true },
     });
     expect(user).toMatchObject({ status: 'ACTIVE', createdById: facilitator.id, emailVerifiedAt: null });
+    // The password is stored only as a hash, never in plain text.
+    expect(user.passwordHash).toMatch(/^scrypt\$/);
+    expect(user.passwordHash).not.toContain('Umuhinzi2026');
+    await expect(new PasswordHasher().verify('Umuhinzi2026', user.passwordHash!)).resolves.toBe(true);
+    expect(JSON.stringify(res.body)).not.toContain('Umuhinzi2026');
     expect(user.roles.map((link) => link.role.code)).toEqual([RoleCode.BasicPhoneFarmer]);
     expect(user.location).toMatchObject({ cell: 'Nyonirima', village: 'Kabwende' });
     expect(ctx.mail.verificationsFor(user.id)).toEqual([expect.objectContaining({ to: 'vestine@example.rw', context: 'staff-created' })]);
@@ -93,6 +100,14 @@ describe('Facilitator group members: register, import and search (integration)',
     expect(duplicate.body.message).toBe('An account with this phone number already exists');
     await register(facilitator.accessToken, farmer({ phoneNumber: '0788555101', email: 'not-an-email' })).expect(400);
     await register(facilitator.accessToken, farmer({ phoneNumber: '0788555102', email: 'x@example.rw', location: { province: 'NORTHERN', district: 'Musanze', sector: 'Kinigi' } })).expect(400);
+
+
+    const { password: _omitted, ...withoutPassword } = farmer({ phoneNumber: '0788555104', email: 'z@example.rw' });
+    const missing = await register(facilitator.accessToken, withoutPassword).expect(400);
+    expect(JSON.stringify(missing.body)).toContain('password is required');
+    const weak = await register(facilitator.accessToken, farmer({ phoneNumber: '0788555105', email: 'w@example.rw', password: 'short' })).expect(400);
+    expect(JSON.stringify(weak.body)).toMatch(/password/);
+    await register(facilitator.accessToken, farmer({ phoneNumber: '0788555106', email: 'v@example.rw', password: 'lettersonly' })).expect(400);
 
     const other = await seedAndLogin(ctx, [RoleCode.Facilitator]);
     await register(other.accessToken, farmer({ phoneNumber: '0788555103', email: 'y@example.rw' })).expect(403);
@@ -119,6 +134,7 @@ describe('Facilitator group members: register, import and search (integration)',
       'Full name *',
       'Phone number *',
       'Personal email *',
+      'Password *',
       'Phone type *',
       'Farmer category',
       'Language',
@@ -137,11 +153,13 @@ describe('Facilitator group members: register, import and search (integration)',
     });
     const workbook = new ExcelJS.Workbook();
     const sheet = workbook.addWorksheet('Farmers');
-    sheet.addRow(['Full name *', 'Phone number *', 'Personal email *', 'Phone type *', 'Farmer category', 'Language', 'Province *', 'District *', 'Sector *', 'Cell *', 'Village *']);
-    sheet.addRow(['Uwase Aline', '0788555201', 'aline@example.rw', 'Smartphone', 'Lead farmer', 'English', 'Northern', 'Musanze', 'Kinigi', 'Nyonirima', 'Kabwende']);
+    sheet.addRow(['Full name *', 'Phone number *', 'Personal email *', 'Password *', 'Phone type *', 'Farmer category', 'Language', 'Province *', 'District *', 'Sector *', 'Cell *', 'Village *']);
+    sheet.addRow(['Uwase Aline', '0788555201', 'aline@example.rw', 'Aline2026pass', 'Smartphone', 'Lead farmer', 'English', 'Northern', 'Musanze', 'Kinigi', 'Nyonirima', 'Kabwende']);
     sheet.addRow([]);
-    sheet.addRow(['Duplicate Phone', '0788555202', 'dup@example.rw', 'Basic phone', '', '', 'Northern', 'Musanze', 'Kinigi', 'Nyonirima', 'Kabwende']);
-    sheet.addRow(['Bad Email', '0788555203', 'nope', 'Basic phone', '', '', 'Mars', 'Musanze', 'Kinigi', '', 'Kabwende']);
+    sheet.addRow(['Duplicate Phone', '0788555202', 'dup@example.rw', 'Dup2026pass', 'Basic phone', '', '', 'Northern', 'Musanze', 'Kinigi', 'Nyonirima', 'Kabwende']);
+    sheet.addRow(['Bad Email', '0788555203', 'nope', 'Bad2026pass', 'Basic phone', '', '', 'Mars', 'Musanze', 'Kinigi', '', 'Kabwende']);
+    sheet.addRow(['No Password', '0788555204', 'nopass@example.rw', '', 'Basic phone', '', '', 'Northern', 'Musanze', 'Kinigi', 'Nyonirima', 'Kabwende']);
+    sheet.addRow(['Weak Password', '0788555205', 'weak@example.rw', 'abc', 'Basic phone', '', '', 'Northern', 'Musanze', 'Kinigi', 'Nyonirima', 'Kabwende']);
     const file = Buffer.from(await workbook.xlsx.writeBuffer());
 
     const res = await ctx
@@ -151,12 +169,17 @@ describe('Facilitator group members: register, import and search (integration)',
       .attach('file', file, 'members.xlsx')
       .expect(201);
 
-    expect(res.body.total).toBe(3);
+    expect(res.body.total).toBe(5);
     expect(res.body.created).toEqual([expect.objectContaining({ row: 2, fullName: 'Uwase Aline', emailSent: true })]);
     expect(res.body.failed).toEqual([
       { row: 4, fullName: 'Duplicate Phone', errors: ['An account with this phone number already exists'] },
       expect.objectContaining({ row: 5, fullName: 'Bad Email' }),
+      expect.objectContaining({ row: 6, fullName: 'No Password' }),
+      expect.objectContaining({ row: 7, fullName: 'Weak Password' }),
     ]);
+    expect(res.body.failed[2].errors).toContain('password is required');
+    expect(res.body.failed[3].errors.join(' ')).toMatch(/password must be longer than or equal to 8 characters/);
+    expect(JSON.stringify(res.body)).not.toContain('Aline2026pass');
     expect(res.body.failed[1].errors.join(' ')).toMatch(/email/);
     expect(res.body.failed[1].errors.join(' ')).toMatch(/location\.province/);
     expect(res.body.failed[1].errors.join(' ')).toMatch(/location\.cell/);
@@ -166,6 +189,7 @@ describe('Facilitator group members: register, import and search (integration)',
       include: { farmerProfile: true, roles: { include: { role: true } } },
     });
     expect(created.preferredLanguage).toBe('en');
+    await expect(new PasswordHasher().verify('Aline2026pass', created.passwordHash!)).resolves.toBe(true);
     expect(created.farmerProfile).toMatchObject({ farmerType: 'SMARTPHONE', farmerCategory: 'LEAD_FARMER' });
     expect(ctx.mail.verificationsFor(created.id)).toHaveLength(1);
     expect(JSON.stringify(await members())).toContain(created.id);

@@ -33,6 +33,99 @@ describe('ivr menu engine', () => {
     expect(step.message).toContain('Kinyarwanda');
   });
 
+  describe('menu layout (same as USSD *675#: one numbered option per line)', () => {
+    const courses = Array.from({ length: 10 }, (_, index) => ({
+      id: `c${index + 1}`,
+      title: `Isomo ${index + 1}`,
+      cropId: 'x',
+      activeEnrollment: false,
+      completedEnrollment: false,
+    }));
+    const lines = (message: string) => message.split('\n');
+
+    it('shows the welcome and language menus one option per line', () => {
+      expect(lines(handleIvrInput(initialIvrState('rw'), '', context).message)).toEqual([
+        'MENYAMUHINZI',
+        'Murakaza neza!',
+        'Hitamo ururimi:',
+        '1. Kinyarwanda',
+        '2. Icyongereza',
+      ]);
+      const main: IvrSessionState = { language: 'rw', menuCode: 'MAIN' };
+      expect(lines(handleIvrInput(main, '5', context).message)).toEqual([
+        'Hitamo ururimi:',
+        '1. Kinyarwanda',
+        '2. Icyongereza',
+        '0. Gusubira inyuma',
+      ]);
+    });
+
+    it('shows the main menu like USSD, in both languages', () => {
+      const rw = handleIvrInput(initialIvrState('rw'), '1', context);
+      expect(rw.state.menuCode).toBe('MAIN');
+      expect(lines(rw.message)).toEqual([
+        'MENYAMUHINZI',
+        'Hitamo serivisi:',
+        '1. Kwiga imboga',
+        '2. Amasomo nize',
+        '3. Komeza aho nari ngeze',
+        '4. Aho ngeze mu myigire',
+        '5. Guhindura ururimi',
+        '6. Ubufasha',
+        '0. Gusohoka',
+      ]);
+      const en = handleIvrInput(initialIvrState('rw'), '2', context);
+      expect(lines(en.message)).toContain('1. Learn vegetables');
+      expect(lines(en.message).at(-1)).toBe('0. Exit');
+    });
+
+    it('lists courses one per line with paging and a way back', () => {
+      const ctx = { ...context, courses };
+      const main: IvrSessionState = { language: 'rw', menuCode: 'MAIN' };
+      const first = handleIvrInput(main, '1', ctx);
+      expect(lines(first.message)).toEqual([
+        ...courses.slice(0, 8).map((course, index) => `${index + 1}. ${course.title}`),
+        '9. Ibikurikira',
+        '0. Gusubira kuri menu',
+      ]);
+      const second = handleIvrInput(first.state, '9', ctx);
+      expect(lines(second.message)).toEqual(['1. Isomo 9', '2. Isomo 10', '0. Gusubira kuri menu']);
+
+      const confirm = handleIvrInput(first.state, '2', ctx);
+      expect(confirm.state.menuCode).toBe('COURSE_CONFIRM');
+      expect(lines(confirm.message)).toEqual(['Isomo 2', '1. Kwiyandikisha', '0. Gusubira inyuma']);
+    });
+
+    it('puts notices above the main menu and repeats the menu after an invalid choice', () => {
+      const main: IvrSessionState = { language: 'rw', menuCode: 'MAIN' };
+      const progress = lines(handleIvrInput(main, '4', context).message);
+      expect(progress[0]).toBe('0 active courses');
+      expect(progress).toContain('1. Kwiga imboga');
+
+      const help = lines(handleIvrInput(main, '6', context).message);
+      expect(help).toEqual(
+        expect.arrayContaining(['8. Baza ikibazo', '9. Ikizamini', '*. Rangiza']),
+      );
+
+      const wrong = handleIvrInput(main, '7', context);
+      expect(wrong.state.menuCode).toBe('MAIN');
+      expect(lines(wrong.message)[0]).toBe('Hitamo neza. Gerageza nanone.');
+      expect(lines(wrong.message)).toContain('6. Ubufasha');
+
+      const list = handleIvrInput(main, '1', { ...context, courses }).state;
+      const wrongItem = lines(
+        handleIvrInput(list, '9', { ...context, courses: courses.slice(0, 3) }).message,
+      );
+      expect(wrongItem).toEqual([
+        'Hitamo neza. Gerageza nanone.',
+        '1. Isomo 1',
+        '2. Isomo 2',
+        '3. Isomo 3',
+        '0. Gusubira kuri menu',
+      ]);
+    });
+  });
+
   it('reports audio unavailable when choosing a lesson without a voice provider', () => {
     const course = {
       id: 'c',
@@ -67,6 +160,26 @@ describe('ivr menu engine', () => {
     expect(step.action).toEqual({ type: 'play-lesson', lessonId: 'lesson-1', fresh: true });
     expect(step.call?.phase).toBe('playing');
     expect(step.call?.speech).toContain('umunani');
+  });
+
+  it('listens for a spoken answer on every prompt that expects one, not while the lesson plays', () => {
+    const confirm = handleIvrInput(playing, '8', { ...context, positionFraction: 0.3 });
+    expect(confirm.call?.expect).toBe('yes-no');
+    expect(confirm.call?.listen).toEqual({
+      endSilenceMs: 900,
+      maxSeconds: 8,
+      noSpeechSec: CONFIRM_TIMEOUT_SEC,
+      keysEndListening: true,
+    });
+    const ask = handleIvrInput(confirm.state, '', { ...context, spokenText: 'yego' });
+    expect(ask.call?.expect).toBe('speech');
+    expect(ask.call?.listen?.endSilenceMs).toBe(1500);
+    const after = handleIvrInput(playing, '', { ...context, event: 'lesson-ended' });
+    expect(after.call?.expect).toBe('digit');
+    expect(after.call?.listen).toBeDefined();
+    expect(
+      handleIvrInput(lessonHandoffState('rw', 'c', 'l'), '', context).call?.listen,
+    ).toBeUndefined();
   });
 
   describe('key 8 during the lesson', () => {
@@ -267,6 +380,25 @@ describe('ivr menu engine', () => {
       expect(step.call?.speech).toContain('kubaza ibibazo ku isomo, kanda umunani');
       expect(step.call?.speech).toContain('gukora isuzumabumenyi, kanda icyenda');
       expect(step.call?.speech).toContain('kwiga isomo rikurikira, kanda rimwe');
+      expect(step.call?.speech).toContain('Ushobora no kuvuga icyo wifuza');
+    });
+
+    it('accepts the choice by voice as well as by key (voice first, keys still work)', () => {
+      const after = finish().state;
+      const say = (spokenText: string) =>
+        handleIvrInput(after, '', { ...context, spokenText, nextLesson: next });
+      expect(say('Ndashaka gusubiramo isomo').call?.phase).toBe('playing');
+      expect(say('Ndashaka kubaza ikibazo').state.menuCode).toBe('ASK_QUESTION');
+      expect(say('isuzumabumenyi').call?.phase).toBe('working');
+      expect(say('isomo rikurikira').action).toEqual({
+        type: 'next-lesson',
+        courseId: 'course-1',
+        lessonId: 'lesson-2',
+      });
+      expect(say('soza').call?.phase).toBe('ended');
+      expect(say('umunani').state.menuCode).toBe('ASK_QUESTION');
+      expect(say('ibitoki byeze').state.menuCode).toBe('AFTER_LESSON');
+      expect(handleIvrInput(after, '8', context).state.menuCode).toBe('ASK_QUESTION');
     });
 
     it('1 goes straight to the next lesson', () => {

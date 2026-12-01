@@ -104,19 +104,14 @@ export function handleIvrInput(
   const input = digits.trim().slice(-1);
   if (state.menuCode === 'LANGUAGE') {
     if (!input) {
-      return result(
-        state,
-        state.language === 'rw'
-          ? 'Murakaza neza. Kinyarwanda kanda 1, English kanda 2.'
-          : 'Welcome. Press 1 for Kinyarwanda or 2 for English.',
-      );
+      return result(state, welcomePrompt(state.language));
     }
     if (input === '1' || input === '2') {
       const language = input === '1' ? 'rw' : 'en';
       return result({ ...state, language, menuCode: 'MAIN' }, mainPrompt(language));
     }
     if (input === '0') return result({ ...state, menuCode: 'MAIN' }, mainPrompt(state.language));
-    return invalid(state);
+    return invalid(state, languagePrompt(state.language));
   }
 
   if (state.menuCode === 'MAIN') {
@@ -141,7 +136,10 @@ export function handleIvrInput(
       if (!context.continuation) {
         return result(
           state,
-          state.language === 'rw' ? 'Nta somo ryo gukomeza.' : 'No lesson to continue.',
+          withMainMenu(
+            state.language,
+            state.language === 'rw' ? 'Nta somo ryo gukomeza.' : 'No lesson to continue.',
+          ),
         );
       }
       const nextState = {
@@ -152,17 +150,12 @@ export function handleIvrInput(
       };
       return playStep(nextState, context);
     }
-    if (input === '4') return result(state, context.progressSummary);
+    if (input === '4') return result(state, withMainMenu(state.language, context.progressSummary));
     if (input === '5')
       return result({ ...state, menuCode: 'LANGUAGE' }, languagePrompt(state.language));
     if (input === '6')
-      return result(
-        state,
-        state.language === 'rw'
-          ? 'Hamagara umufashamyumvire wawe. Mu isomo: 8=baza, 9=ikizamini, 0=subiramo, *=rangiza.'
-          : 'Contact your facilitator. During a lesson: 8=ask, 9=quiz, 0=repeat, *=done.',
-      );
-    return invalid(state);
+      return result(state, withMainMenu(state.language, ...helpLines(state.language)));
+    return invalid(state, mainPrompt(state.language));
   }
 
   if (state.menuCode === 'COURSE_LIST' || state.menuCode === 'MY_COURSES') {
@@ -185,18 +178,16 @@ export function handleIvrInput(
       if (selected.activeEnrollment || selected.completedEnrollment) {
         return listResult(nextState, context.modules ?? [], state.language);
       }
-      return result(
-        nextState,
-        state.language === 'rw'
-          ? 'Kanda 1 kugira ngo wiyandikishe, 0 usubire inyuma.'
-          : 'Press 1 to enroll, or 0 to go back.',
-      );
+      return result(nextState, confirmPrompt(state.language, selected.title));
     });
   }
 
   if (state.menuCode === 'COURSE_CONFIRM') {
     if (input === '0') return result({ ...state, menuCode: 'MAIN' }, mainPrompt(state.language));
-    if (input !== '1' || !state.courseId) return invalid(state);
+    if (input !== '1' || !state.courseId) {
+      const title = context.courses.find((course) => course.id === state.courseId)?.title;
+      return invalid(state, confirmPrompt(state.language, title));
+    }
     const nextState = {
       ...state,
       menuCode: 'MODULE_LIST' as const,
@@ -242,7 +233,7 @@ export function handleIvrInput(
     );
   }
 
-  return invalid(state);
+  return invalid(state, mainPrompt(state.language));
 }
 
 function playStep(state: IvrSessionState, context: IvrMenuContext): IvrMenuStep {
@@ -287,7 +278,7 @@ function selectFromList<
   const selection = Number.parseInt(input, 10);
   const option = options[page * PAGE_SIZE + selection - 1];
   if (!Number.isInteger(selection) || selection < 1 || selection > PAGE_SIZE || !option)
-    return invalid(state);
+    return invalid(state, listResult(state, options, language).message);
   return onSelect(option);
 }
 
@@ -305,36 +296,110 @@ function listResult(
   const page = state[property] ?? 0;
   const items = options.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
   const lines = items.length
-    ? items.map((item, index) => `${index + 1}. ${item.title}`).join('. ')
-    : language === 'rw'
-      ? 'Nta masomo aboneka.'
-      : 'Nothing is available.';
-  const more =
-    (page + 1) * PAGE_SIZE < options.length
-      ? language === 'rw'
-        ? ' Kanda 9 ku bikurikira.'
-        : ' Press 9 for more.'
-      : '';
-  return result(
-    state,
-    `${lines}.${more} ${language === 'rw' ? '0 gusubira kuri menu.' : '0 for menu.'}`,
-  );
+    ? items.map((item, index) => `${index + 1}. ${item.title}`)
+    : [language === 'rw' ? 'Nta masomo aboneka.' : 'Nothing is available.'];
+  if ((page + 1) * PAGE_SIZE < options.length) {
+    lines.push(language === 'rw' ? '9. Ibikurikira' : '9. More');
+  }
+  lines.push(language === 'rw' ? '0. Gusubira kuri menu' : '0. Main menu');
+  return result(state, menu(lines));
 }
 
+/*
+ * Menus use the same layout as the USSD channel (*675#): a short heading, then one
+ * numbered option per line ("1. Label"). Voice gateways read each line with a pause.
+ */
+const menu = (lines: string[]): string => lines.filter(Boolean).join('\n');
+
+const MAIN_MENU: Record<Language, string[]> = {
+  rw: [
+    'MENYAMUHINZI',
+    'Hitamo serivisi:',
+    '1. Kwiga imboga',
+    '2. Amasomo nize',
+    '3. Komeza aho nari ngeze',
+    '4. Aho ngeze mu myigire',
+    '5. Guhindura ururimi',
+    '6. Ubufasha',
+    '0. Gusohoka',
+  ],
+  en: [
+    'MENYAMUHINZI',
+    'Choose a service:',
+    '1. Learn vegetables',
+    '2. My courses',
+    '3. Continue where I stopped',
+    '4. My learning progress',
+    '5. Change language',
+    '6. Help',
+    '0. Exit',
+  ],
+};
+
 function mainPrompt(language: Language): string {
+  return menu(MAIN_MENU[language]);
+}
+
+/** A notice (progress, help, nothing to continue) above the main menu, as USSD shows it. */
+function withMainMenu(language: Language, ...notice: string[]): string {
+  return menu([...notice, ...MAIN_MENU[language]]);
+}
+
+function welcomePrompt(language: Language): string {
   return language === 'rw'
-    ? '1 Kwiga, 2 Amasomo yanjye, 3 Komeza, 4 Aho ngeze, 5 Ururimi, 6 Ubufasha, 0 Sohoka.'
-    : '1 Learn, 2 My courses, 3 Continue, 4 Progress, 5 Language, 6 Help, 0 Exit.';
+    ? menu([
+        'MENYAMUHINZI',
+        'Murakaza neza!',
+        'Hitamo ururimi:',
+        '1. Kinyarwanda',
+        '2. Icyongereza',
+      ])
+    : menu(['MENYAMUHINZI', 'Welcome!', 'Choose language:', '1. Kinyarwanda', '2. English']);
 }
 
 function languagePrompt(language: Language): string {
   return language === 'rw'
-    ? 'Kinyarwanda kanda 1, English kanda 2.'
-    : 'Press 1 for Kinyarwanda or 2 for English.';
+    ? menu(['Hitamo ururimi:', '1. Kinyarwanda', '2. Icyongereza', '0. Gusubira inyuma'])
+    : menu(['Choose language:', '1. Kinyarwanda', '2. English', '0. Back']);
 }
 
-function invalid(state: IvrSessionState): IvrMenuStep {
-  return result(state, state.language === 'rw' ? 'Hitamo neza.' : 'Invalid choice.');
+function confirmPrompt(language: Language, title?: string): string {
+  return language === 'rw'
+    ? menu([title ?? '', '1. Kwiyandikisha', '0. Gusubira inyuma'])
+    : menu([title ?? '', '1. Enroll', '0. Back']);
+}
+
+function helpLines(language: Language): string[] {
+  return language === 'rw'
+    ? [
+        'Ubufasha: hamagara umufashamyumvire wawe.',
+        'Mu isomo:',
+        '8. Baza ikibazo',
+        '9. Ikizamini',
+        '0. Subiramo',
+        '*. Rangiza',
+      ]
+    : [
+        'Help: contact your facilitator.',
+        'During a lesson:',
+        '8. Ask a question',
+        '9. Quiz',
+        '0. Repeat',
+        '*. Finish',
+      ];
+}
+
+/** Says the choice was not understood, then repeats the current menu (as USSD does). */
+function invalid(state: IvrSessionState, prompt: string): IvrMenuStep {
+  return result(
+    state,
+    menu([
+      state.language === 'rw'
+        ? 'Hitamo neza. Gerageza nanone.'
+        : 'Invalid choice. Please try again.',
+      prompt,
+    ]),
+  );
 }
 
 function result(state: IvrSessionState, message: string, continueSession = true): IvrMenuStep {

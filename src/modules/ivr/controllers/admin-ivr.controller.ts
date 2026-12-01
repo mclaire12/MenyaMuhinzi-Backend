@@ -107,6 +107,16 @@ class SimulateIvrDto {
   @IsOptional()
   @IsIn(['audio/wav', 'audio/webm', 'audio/ogg', 'audio/mpeg', 'audio/mp4', 'audio/flac', 'audio/aac'])
   spokenAudioMimeType?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'USSD handoff: the lesson chosen on *675#. Only used on the first turn of a new call (answering the call).',
+    type: SimulateIvrStartLessonDto,
+  })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => SimulateIvrStartLessonDto)
+  startLesson?: SimulateIvrStartLessonDto;
 }
 
 class SynthesizeSpeechDto {
@@ -115,15 +125,6 @@ class SynthesizeSpeechDto {
   @MinLength(1)
   @MaxLength(2500)
   text: string;
-
-  @ApiPropertyOptional({
-    description: 'Start directly on a lesson after a USSD handoff.',
-    type: SimulateIvrStartLessonDto,
-  })
-  @IsOptional()
-  @ValidateNested()
-  @Type(() => SimulateIvrStartLessonDto)
-  startLesson?: SimulateIvrStartLessonDto;
 }
 
 const admin = (permission: Permission) => ({ roles: [RoleCode.Admin], permissions: [permission] });
@@ -153,17 +154,17 @@ export class AdminIvrController {
   }
 
   @Get('speech/status')
-  @Authorize({ roles: [RoleCode.Admin, RoleCode.BasicPhoneFarmer] })
+  @Authorize({ roles: [RoleCode.Admin, RoleCode.BasicPhoneFarmer, RoleCode.SmartphoneFarmer] })
   @ApiOperation({ summary: 'Kinyarwanda voice (Gemini) availability for the phone simulator' })
   speechStatus() {
     return this.speech.status();
   }
 
   @Post('speech/synthesize')
-  @Authorize({ roles: [RoleCode.Admin, RoleCode.BasicPhoneFarmer] })
+  @Authorize({ roles: [RoleCode.Admin, RoleCode.BasicPhoneFarmer, RoleCode.SmartphoneFarmer] })
   @ApiOperation({
     summary: 'Speak Kinyarwanda text with the female IVR voice',
-    description: 'Returns base64 WAV. 503 when no Gemini key is configured (the simulator then uses the browser voice).',
+    description: 'Returns base64 WAV. Used by the phone simulator and the smartphone Listen tab. 503 when no Gemini key is configured (clients then use the browser voice).',
   })
   async synthesize(@Body() dto: SynthesizeSpeechDto) {
     const audio = await this.speech.synthesize(dto.text);

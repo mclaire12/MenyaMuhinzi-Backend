@@ -15,13 +15,14 @@ import {
   RecordStatus,
   UserStatus,
 } from '../../generated/prisma/client';
+import { PASSWORD_MIN_LENGTH } from '../../common/validation/validators';
 import { PrismaService } from '../../infrastructure/database/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import type { AuthenticatedUser } from '../auth/auth.types';
-import { FarmerRegistrationFieldsDto } from '../farmers/dto/farmer.dto';
 import { farmerRoleFor } from '../farmers/farmers.service';
 import { EmailVerificationService } from '../users/email-verification.service';
 import { UserProvisioningService } from '../users/user-provisioning.service';
+import { RegisterGroupMemberDto } from './dto/facilitator-group.dto';
 import { FacilitatorGroupsService } from './facilitator-groups.service';
 
 /** Most rows one upload may contain. */
@@ -42,11 +43,12 @@ export interface ImportResult {
   failed: { row: number; fullName: string | null; errors: string[] }[];
 }
 
-/** Template columns: same information as registering a new farmer. */
+/** Template columns: same information as registering a new farmer, plus the initial password. */
 const COLUMNS = [
   { key: 'fullName', header: 'Full name', required: true, width: 28 },
   { key: 'phoneNumber', header: 'Phone number', required: true, width: 18 },
   { key: 'email', header: 'Personal email', required: true, width: 30 },
+  { key: 'password', header: 'Password', required: true, width: 18 },
   { key: 'farmerType', header: 'Phone type', required: true, width: 16 },
   { key: 'farmerCategory', header: 'Farmer category', required: false, width: 20 },
   { key: 'preferredLanguage', header: 'Language', required: false, width: 14 },
@@ -131,7 +133,7 @@ export class GroupMemberRegistrationService {
     private readonly audit: AuditService,
   ) {}
 
-  async register(groupId: string, dto: FarmerRegistrationFieldsDto, actor: AuthenticatedUser): Promise<RegisteredMember> {
+  async register(groupId: string, dto: RegisterGroupMemberDto, actor: AuthenticatedUser): Promise<RegisteredMember> {
     await this.assertOpenGroup(groupId, actor);
     return this.registerInGroup(groupId, dto, actor);
   }
@@ -141,10 +143,11 @@ export class GroupMemberRegistrationService {
     const rows = await this.readRows(file);
     const result: ImportResult = { total: rows.length, created: [], failed: [] };
     for (const { row, values } of rows) {
-      const dto = plainToInstance(FarmerRegistrationFieldsDto, {
+      const dto = plainToInstance(RegisterGroupMemberDto, {
         fullName: values.fullName,
         phoneNumber: values.phoneNumber.replace(/\s+/g, ''),
         email: values.email,
+        password: values.password,
         farmerType: lookup(FARMER_TYPE_LABELS, values.farmerType),
         ...(values.farmerCategory ? { farmerCategory: lookup(CATEGORY_LABELS, values.farmerCategory) } : {}),
         ...(values.preferredLanguage ? { preferredLanguage: lookup(LANGUAGE_LABELS, values.preferredLanguage) } : {}),
@@ -206,8 +209,8 @@ export class GroupMemberRegistrationService {
         const cell = sheet.getRow(rowNumber).getCell(index + 1);
         if (formula) {
           cell.dataValidation = { type: 'list', allowBlank: !column.required, formulae: [formula] };
-        } else if (column.key === 'phoneNumber') {
-          cell.numFmt = '@'; // keep the leading 0 of Rwandan numbers
+        } else if (column.key === 'phoneNumber' || column.key === 'password') {
+          cell.numFmt = '@'; // keep leading zeros and store passwords exactly as typed
         }
       }
     });
@@ -224,13 +227,15 @@ export class GroupMemberRegistrationService {
       [],
       ['Phone number', 'Rwandan mobile number, e.g. 0788123456 (each number only once on the platform).'],
       ['Personal email', 'Required, e.g. name@example.rw (each email only once on the platform).'],
+      ['Password', `Required. The farmer's first password: at least ${PASSWORD_MIN_LENGTH} characters with a letter and a digit, e.g. Umuhinzi2026.`],
+      ['', 'Passwords are stored securely (hashed). Delete this file after uploading it.'],
       ['Phone type', 'Smartphone, or Basic phone (USSD and voice calls).'],
       ['Farmer category', 'Smallholder, Medium scale, Commercial, Cooperative member or Lead farmer. Empty = Smallholder.'],
       ['Language', 'Kinyarwanda or English. Empty = Kinyarwanda.'],
       ['Province', 'Kigali City, Northern, Southern, Eastern or Western.'],
       ['District, Sector, Cell, Village', 'Required for every farmer.'],
       [],
-      ['Example row', 'Mukeshimana Vestine | 0788123456 | vestine@example.rw | Basic phone | Smallholder | Kinyarwanda | Eastern | Nyagatare | Karangazi | Rwimiyaga | Rwisirabo'],
+      ['Example row', 'Mukeshimana Vestine | 0788123456 | vestine@example.rw | Umuhinzi2026 | Basic phone | Smallholder | Kinyarwanda | Eastern | Nyagatare | Karangazi | Rwimiyaga | Rwisirabo'],
     ]);
     help.getRow(1).font = { bold: true, size: 14 };
     help.getColumn(1).font = { bold: true };
@@ -239,7 +244,7 @@ export class GroupMemberRegistrationService {
 
   private async registerInGroup(
     groupId: string,
-    dto: FarmerRegistrationFieldsDto,
+    dto: RegisterGroupMemberDto,
     actor: AuthenticatedUser,
   ): Promise<RegisteredMember> {
     const { farmerType, farmerCategory, location, ...account } = dto;

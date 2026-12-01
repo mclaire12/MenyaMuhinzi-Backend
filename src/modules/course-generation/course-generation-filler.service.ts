@@ -4,6 +4,24 @@ import { PrismaService } from '../../infrastructure/database/prisma.service';
 import { FreeChatClient } from '../ai/providers/free-chat.client';
 
 /**
+ * The lesson body layout. The web app renders it as styled sections (headings, numbered
+ * steps, highlighted warnings/tips/key points) and the voice reads only its words, so the
+ * structure must stay simple and consistent.
+ */
+export const LESSON_BODY_FORMAT = `Body format (Markdown, in the lesson language):
+- Start with one short introduction paragraph (1-2 sentences). Do not repeat the lesson title.
+- Use "## " for 2-3 section headings and "### " only for a sub-heading inside a section.
+- Practical procedures: a numbered list ("1. ", "2. ", …), one action per step, in order.
+- Other lists: bullets ("- "), one short idea per bullet.
+- Paragraphs: at most 3 short sentences, simple words a farmer understands.
+- Highlight important information on its own line, starting with exactly one of:
+  "> **Icyitonderwa:** " (warning), "> **Inama:** " (tip), "> **Ingenzi:** " (key point), "> **Urugero:** " (practical example)
+  (in English: "> **Warning:** ", "> **Tip:** ", "> **Key point:** ", "> **Example:** ").
+- Include at least one practical example from Rwandan farming.
+- Use **bold** only for a few important words. No tables, images, links, emojis, code or HTML.
+- No notes to the reader about formatting, word counts or these instructions.`;
+
+/**
  * Fills draft lessons created by a course-generation request using the free
  * Groq/Gemini chat client. Safe to call in the background after create().
  */
@@ -192,7 +210,9 @@ Language: ${input.language}
 Target length: about ${wordTarget} words (attempt ${attempt})
 
 Return ONLY valid JSON (no markdown fences, no commentary):
-{"summary":"1-2 sentences","objectives":["obj1","obj2"],"body":"short markdown lesson with 3-5 practice steps"}`,
+{"summary":"1-2 sentences","objectives":["obj1","obj2"],"body":"the lesson, formatted as described below"}
+
+${LESSON_BODY_FORMAT}`,
         },
       ],
       // Stay under free-tier OTPM while leaving room for a complete JSON object.

@@ -235,8 +235,16 @@ export class IvrGatewayService {
 
     if (!session && request.isNewSession) {
       const handoff = request.startLesson;
+      // Same lesson state as choosing the lesson in the IVR menu (Tangira IVR), including
+      // whether the course is already completed (replays then do not reopen progress).
+      const handoffCourse = handoff
+        ? (await this.learning.listCourses(farmer.actor)).find((course) => course.id === handoff.courseId)
+        : undefined;
       const initial = handoff
-        ? lessonHandoffState(farmer.preferredLanguage, handoff.courseId, handoff.lessonId)
+        ? {
+            ...lessonHandoffState(farmer.preferredLanguage, handoff.courseId, handoff.lessonId),
+            courseCompleted: handoffCourse?.completedEnrollment,
+          }
         : initialIvrState(farmer.preferredLanguage);
       session = await this.sessions.create({
         providerId: adapter.id,

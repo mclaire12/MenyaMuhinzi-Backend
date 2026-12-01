@@ -40,6 +40,23 @@ export type CallPhase =
 
 export type CallExpect = 'none' | 'digit' | 'yes-no' | 'speech';
 
+/**
+ * How to capture the farmer's spoken answer. Voice is the default answer for every prompt
+ * that expects one; keys stay available. The phone simulator detects the end of speech in
+ * the browser; a telecom adapter maps these to its own recorder (e.g. silence-trimmed
+ * recording that finishes on a key, or speech gathering with an end-of-speech timeout).
+ */
+export interface IvrListen {
+  /** Silence after speech that ends the answer (no Send button). */
+  endSilenceMs: number;
+  /** Longest answer accepted. */
+  maxSeconds: number;
+  /** Silence before any speech after which the turn reports `no-input`. */
+  noSpeechSec: number;
+  /** A key press also ends listening and is sent as the answer. */
+  keysEndListening: true;
+}
+
 export interface IvrCallView {
   phase: CallPhase;
   /** What MenyaMuhinzi says (always played as voice). */
@@ -52,6 +69,8 @@ export interface IvrCallView {
   confirm?: ConfirmKind;
   quiz?: { index: number; total: number };
   keys: { key: string; label: string }[];
+  /** Present whenever an answer is expected: listen for the farmer's voice by default. */
+  listen?: IvrListen;
 }
 
 export interface VoiceQuizItem {
@@ -167,6 +186,9 @@ const text = {
         'Niba wifuza gukora isuzumabumenyi, kanda icyenda.',
         hasNext ? 'Niba wifuza kwiga isomo rikurikira, kanda rimwe.' : '',
         'Kanda diyezi kugira ngo usoze.',
+        hasNext
+          ? 'Ushobora no kuvuga icyo wifuza: subiramo, baza, isuzuma, isomo rikurikira, cyangwa soza.'
+          : 'Ushobora no kuvuga icyo wifuza: subiramo, baza, isuzuma, cyangwa soza.',
       ]
         .filter(Boolean)
         .join(' '),
@@ -205,6 +227,7 @@ const text = {
         { key: '9', label: 'Isuzumabumenyi' },
         ...(hasNext ? [{ key: '1', label: 'Isomo rikurikira' }] : []),
         { key: '#', label: 'Soza' },
+        { key: '🎤', label: 'Cyangwa vuga icyo ushaka' },
       ],
     },
   },
@@ -247,6 +270,9 @@ const text = {
         'To take an assessment, press 9.',
         hasNext ? 'To study the next lesson, press 1.' : '',
         'Press hash to end the call.',
+        hasNext
+          ? 'You can also say what you want: repeat, ask, assessment, next lesson, or end.'
+          : 'You can also say what you want: repeat, ask, assessment, or end.',
       ]
         .filter(Boolean)
         .join(' '),
@@ -285,6 +311,7 @@ const text = {
         { key: '9', label: 'Assessment' },
         ...(hasNext ? [{ key: '1', label: 'Next lesson' }] : []),
         { key: '#', label: 'End' },
+        { key: '🎤', label: 'Or say what you want' },
       ],
     },
   },
@@ -378,6 +405,30 @@ export function spokenDigit(spoken: string | undefined): string {
   return '';
 }
 
+/** After-lesson choices by meaning, checked in this order (most specific first). */
+const SPOKEN_AFTER_CHOICES: [RegExp, string][] = [
+  [/\b(soza|sohoka|murabeho|ndarangije|ndahagaritse|exit|goodbye|bye|hang up|end)\b/, '#'],
+  [/(subiramo|subiremo|ongera|repeat|again)/, '0'],
+  [/(isuzum|ikizamini|quiz|assessment|test)/, '9'],
+  [/(baza|ikibazo|ibibazo|question|ask)/, '8'],
+  [/(rikurikira|irikurikira|komeza|next|continue)/, '1'],
+];
+
+/** After the lesson the farmer may say the number ("umunani") or the action ("subiramo"). */
+export function spokenAfterChoice(spoken: string | undefined): string {
+  const digit = spokenDigit(spoken);
+  if (digit) return digit;
+  const normalized = (spoken ?? '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .replace(/[^a-z\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!normalized) return '';
+  return SPOKEN_AFTER_CHOICES.find(([pattern]) => pattern.test(normalized))?.[1] ?? '';
+}
+
 function clampFraction(value: number | undefined): number | undefined {
   if (value === undefined || !Number.isFinite(value)) return undefined;
   return Math.min(1, Math.max(0, value));
@@ -405,7 +456,26 @@ function view(
   keys: IvrCallView['keys'],
   extra: Partial<IvrCallView> = {},
 ): IvrCallView {
-  return { phase, speech, expect, keys, ...extra };
+  const call: IvrCallView = { phase, speech, expect, keys, ...extra };
+  if (expect !== 'none') call.listen = listenFor(expect, call.noInputTimeoutSec);
+  return call;
+}
+
+/** Free answers (questions, quiz) may be long and include pauses; short answers end quickly. */
+function listenFor(expect: Exclude<CallExpect, 'none'>, noInputTimeoutSec?: number): IvrListen {
+  return expect === 'speech'
+    ? {
+        endSilenceMs: 1500,
+        maxSeconds: 45,
+        noSpeechSec: noInputTimeoutSec ?? SPEECH_TIMEOUT_SEC,
+        keysEndListening: true,
+      }
+    : {
+        endSilenceMs: 900,
+        maxSeconds: 8,
+        noSpeechSec: noInputTimeoutSec ?? CONFIRM_TIMEOUT_SEC,
+        keysEndListening: true,
+      };
 }
 
 /** Resume the lesson (or go back to the after-lesson menu) with an optional lead-in sentence. */
@@ -669,7 +739,7 @@ export function handleLessonCall(
     }
 
     case 'AFTER_LESSON': {
-      const choice = input || spokenDigit(spoken);
+      const choice = input || spokenAfterChoice(spoken);
       if (event === 'no-input' || (!choice && !spoken)) {
         const silence = (state.afterSilence ?? 0) + 1;
         if (silence >= AFTER_MENU_MAX_SILENCE) return goodbyeStep(state);

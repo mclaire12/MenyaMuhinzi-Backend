@@ -8,9 +8,11 @@ import {
   LearningChannel,
   LearningSessionStatus,
   LessonProgressStatus,
+  LessonType,
   QuestionType,
   ResourceType,
 } from '../../generated/prisma/client';
+import { asSentence, lessonPlainText, lessonSpeechSections, plainInline } from './lesson-speech';
 import { PrismaService } from '../../infrastructure/database/prisma.service';
 import type { AuthenticatedUser } from '../auth/auth.types';
 import { CoursesService } from '../courses/courses.service';
@@ -31,8 +33,15 @@ export type LessonPlayback = {
   lessonId: string;
   title: string;
   durationSeconds: number;
-  /** Relative public path (e.g. /media/lessons/cabbage-m1-l1.wav) or resource URL. */
+  /**
+   * Recorded audio attached to this exact lesson (an AUDIO resource of the lesson, or the
+   * lesson's own file when it is an audio lesson). Null when the lesson has none: the
+   * caller then speaks `parts`, which are built from this lesson's own text. Audio of
+   * another lesson (or a generic file) is never returned.
+   */
   audioUrl: string | null;
+  /** Where the voice comes from, so clients can label it and tests can check it. */
+  audioSource: 'lesson-audio' | 'lesson-text';
   parts: LessonScriptPart[];
 };
 
@@ -339,7 +348,8 @@ Farmer question: ${input.question}`,
     ]
       .filter(Boolean)
       .join('\n\n');
-    const source = (content.mainContent ?? '').trim() || fallback || content.title;
+    // USSD screens show words only, never Markdown symbols.
+    const source = lessonPlainText(content.mainContent) || lessonPlainText(fallback) || content.title;
     const pages = paginatePlainText(source, maxChars);
     const index = Math.min(Math.max(page, 1), pages.total) - 1;
     return {
@@ -364,21 +374,16 @@ Farmer question: ${input.question}`,
         mainContent: true,
         learningObjectives: true,
         estimatedDurationMinutes: true,
-        displayOrder: true,
+        lessonType: true,
         contentRef: true,
+        // Only audio stored for this lesson id (lesson → module → course by foreign keys).
         resources: {
-          where: { resourceType: ResourceType.AUDIO },
+          where: { resourceType: ResourceType.AUDIO, lessonId },
           select: { contentRef: true },
           orderBy: { displayOrder: 'asc' },
           take: 1,
         },
-        module: {
-          select: {
-            displayOrder: true,
-            courseId: true,
-            course: { select: { crop: { select: { code: true } } } },
-          },
-        },
+        module: { select: { courseId: true } },
       },
     });
     if (!lesson) throw new NotFoundException('Lesson not found');
@@ -394,20 +399,19 @@ Farmer question: ${input.question}`,
       45,
       Math.round((lesson.estimatedDurationMinutes || 8) * 60),
     );
-    const cropCode = lesson.module.course.crop?.code ?? null;
-    const demoUrl = demoLessonAudioUrl(
-      cropCode,
-      lesson.module.displayOrder,
-      lesson.displayOrder,
-    );
-    const resourceUrl = lesson.resources[0]?.contentRef?.trim() || lesson.contentRef?.trim() || null;
-    const audioUrl = resourceUrl || demoUrl;
+    // Never a generic or position-based file: only this lesson's own recording. A text
+    // lesson's contentRef points at its document, not at audio, so it is not played.
+    const audioUrl =
+      lesson.resources[0]?.contentRef?.trim() ||
+      (lesson.lessonType === LessonType.AUDIO ? lesson.contentRef?.trim() : '') ||
+      null;
 
     return {
       lessonId: lesson.id,
       title: lesson.title,
       durationSeconds,
       audioUrl,
+      audioSource: audioUrl ? 'lesson-audio' : 'lesson-text',
       parts,
     };
   }
@@ -694,56 +698,72 @@ function isTelephonyQuestion(
   );
 }
 
-/** Maps crop code + 0-based orders to the course-creation WAV under /media/lessons. */
-function demoLessonAudioUrl(
-  cropCode: string | null,
-  moduleDisplayOrder: number,
-  lessonDisplayOrder: number,
-): string | null {
-  if (!cropCode) return null;
-  const slug = cropCode.trim().toLowerCase();
-  if (!/^[a-z0-9_-]+$/.test(slug)) return null;
-  const moduleIndex = Math.max(1, moduleDisplayOrder + 1);
-  const lessonIndex = Math.max(1, lessonDisplayOrder + 1);
-  return `/media/lessons/${slug}-m${moduleIndex}-l${lessonIndex}.wav`;
+/** Longest spoken part: keeps each voice request short and subtitles readable. */
+const MAX_PART_CHARS = 600;
+
+/** Splits long text at sentence ends into parts of at most MAX_PART_CHARS. */
+function chunkSentences(text: string): string[] {
+  const sentences = text.split(/(?<=[.!?…])\s+/).filter(Boolean);
+  const chunks: string[] = [];
+  let current = '';
+  for (const sentence of sentences) {
+    if (current && current.length + sentence.length + 1 > MAX_PART_CHARS) {
+      chunks.push(current);
+      current = sentence;
+    } else {
+      current = current ? `${current} ${sentence}` : sentence;
+    }
+  }
+  if (current) chunks.push(current);
+  return chunks;
 }
 
-function buildLessonScriptParts(input: {
+/**
+ * The lesson as the voice reads it: greeting with the lesson title, the summary, then each
+ * section (its heading read first, then its content), then the closing. Only the lesson's
+ * own words are spoken — Markdown symbols, links and formatting are removed, and every line
+ * ends with a sentence mark so the voice pauses between sentences and sections.
+ */
+export function buildLessonScriptParts(input: {
   title: string;
   description: string | null;
   mainContent: string | null;
   learningObjectives: string[];
 }): LessonScriptPart[] {
+  const title = plainInline(input.title);
   const parts: LessonScriptPart[] = [
     {
       kind: 'intro',
       title: 'Intangiriro',
-      text: `Muraho! Aha ni MenyaMuhinzi. Isomo: ${input.title}.`,
+      text: `Muraho! Aha ni MenyaMuhinzi. Isomo: ${asSentence(title)}`,
     },
   ];
 
-  const description = input.description?.trim();
-  if (description) {
-    parts.push({ kind: 'section', title: input.title, text: description });
-  }
+  const summary = asSentence(plainInline(input.description ?? ''));
+  if (summary) parts.push({ kind: 'section', title, text: summary });
 
-  for (const objective of input.learningObjectives) {
-    const text = objective.replace(/^[-•*\d.)\s]+/, '').trim();
-    if (!text) continue;
-    parts.push({ kind: 'objective', title: text.slice(0, 48), text });
-  }
-
-  const sections = splitMainContentSections(input.mainContent ?? '');
-  for (const section of sections) {
-    parts.push(section);
-  }
-
-  if (parts.length === 1) {
-    parts.push({
-      kind: 'body',
-      title: input.title,
-      text: input.title,
+  for (const section of lessonSpeechSections(input.mainContent)) {
+    const heading = section.title;
+    const display = (heading || title).slice(0, 64);
+    chunkSentences(section.text).forEach((chunk, index) => {
+      parts.push({
+        kind: heading ? 'section' : 'body',
+        title: display,
+        // The heading is read once, naturally, before its content.
+        text: index === 0 && heading ? `${asSentence(heading)} ${chunk}` : chunk,
+      });
     });
+  }
+
+  // No lesson text yet: read the learning objectives so the call still teaches something.
+  if (parts.length === 1) {
+    for (const objective of input.learningObjectives) {
+      const text = asSentence(plainInline(objective.replace(/^[-•*\d.)\s]+/, '')));
+      if (text) parts.push({ kind: 'objective', title: text.slice(0, 48), text });
+    }
+  }
+  if (parts.length === 1) {
+    parts.push({ kind: 'body', title, text: asSentence(title) });
   }
 
   parts.push({
@@ -753,35 +773,4 @@ function buildLessonScriptParts(input: {
   });
 
   return parts;
-}
-
-/** Prefer markdown ## headings; otherwise paragraph chunks for subtitle display. */
-function splitMainContentSections(mainContent: string): LessonScriptPart[] {
-  const text = mainContent.trim();
-  if (!text) return [];
-
-  const headingBlocks = text.split(/\n(?=#{1,3}\s+)/);
-  if (headingBlocks.length > 1 || /^#{1,3}\s+/.test(text)) {
-    return headingBlocks
-      .map((block) => {
-        const lines = block.trim().split(/\n/);
-        const heading = lines[0]?.replace(/^#{1,3}\s+/, '').trim() || 'Igice';
-        const body = lines.slice(1).join(' ').trim() || heading;
-        return { kind: 'section' as const, title: heading.slice(0, 64), text: body };
-      })
-      .filter((part) => part.text.length > 0);
-  }
-
-  const paragraphs = text
-    .split(/\n{2,}/)
-    .map((chunk) => chunk.replace(/\s+/g, ' ').trim())
-    .filter((chunk) => chunk.length > 20);
-  if (paragraphs.length <= 1) {
-    return [{ kind: 'body', title: 'Isomo', text: text.replace(/\s+/g, ' ').trim() }];
-  }
-  return paragraphs.map((paragraph, index) => ({
-    kind: 'body' as const,
-    title: `Igice ${index + 1}`,
-    text: paragraph,
-  }));
 }

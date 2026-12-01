@@ -16,10 +16,11 @@ import {
 } from 'class-validator';
 import { FarmerLocationDto, LocationResponseDto } from '../../../common/dto/location.dto';
 import { PaginationMetaDto, PaginationQueryDto } from '../../../common/dto/pagination.dto';
-import { Trim } from '../../../common/validation/validators';
+import { IsStrongPassword, Trim } from '../../../common/validation/validators';
 import { FarmerType, Province, RecordStatus, UserStatus } from '../../../generated/prisma/client';
 import { CourseStatus, Language } from '../../../generated/prisma/client';
 import { CropSummaryDto } from '../../crops/dto/crop.dto';
+import { FarmerRegistrationFieldsDto } from '../../farmers/dto/farmer.dto';
 import { UserRefDto } from './admin-group.dto';
 
 export class CreateFacilitatorGroupDto {
@@ -178,6 +179,18 @@ export class AddGroupMembersDto {
   @ArrayUnique()
   @IsUUID('all', { each: true })
   userIds: string[];
+}
+
+/** A new farmer registered by a facilitator into a group: farmer fields plus a required password. */
+export class RegisterGroupMemberDto extends FarmerRegistrationFieldsDto {
+  @ApiProperty({
+    example: 'Umuhinzi2026',
+    description: 'Required. At least 8 characters with a letter and a digit. Stored only as a hash.',
+  })
+  @IsString({ message: 'password is required' })
+  @IsNotEmpty({ message: 'password is required' })
+  @IsStrongPassword()
+  password: string;
 }
 
 export class ListGroupMembersQueryDto extends PaginationQueryDto {
