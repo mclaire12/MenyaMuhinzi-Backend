@@ -48,6 +48,7 @@ export class CourseGenerationFillerService {
       include: {
         course: {
           include: {
+            crop: { select: { code: true, nameEn: true } },
             modules: {
               orderBy: { displayOrder: 'asc' },
               include: { lessons: { orderBy: { displayOrder: 'asc' } } },
@@ -78,6 +79,8 @@ export class CourseGenerationFillerService {
     });
 
     const language = request.course.language ?? Language.rw;
+    const useMenya = this.chat.menyaConfigured;
+    const crop = this.cropKey(`${request.course.crop?.code ?? ''} ${request.course.crop?.nameEn ?? ''}`);
     try {
       let wrote = 0;
       let skipped = 0;
@@ -86,6 +89,20 @@ export class CourseGenerationFillerService {
         for (const lesson of module.lessons) {
           if (lesson.mainContent && lesson.mainContent.trim().length > 80) {
             skipped += 1;
+            continue;
+          }
+          if (useMenya) {
+            const ok = await this.writeLessonWithMenya(lesson.id, {
+              courseTitle: request.course.title,
+              moduleTitle: module.title,
+              lessonTitle: lesson.title,
+              lessonHint: lesson.description,
+              crop,
+              language,
+              minutes: lesson.estimatedDurationMinutes,
+            });
+            if (ok) wrote += 1;
+            else failed += 1;
             continue;
           }
           if (wrote > 0) {
@@ -150,6 +167,58 @@ export class CourseGenerationFillerService {
       });
       throw error;
     }
+  }
+
+  /** Maps the course crop to the ML index crop names (tomato, cabbage, carrot). */
+  private cropKey(value: string): string | null {
+    const v = value.toLowerCase();
+    if (/tomato|inyanya/.test(v)) return 'tomato';
+    if (/cabbage|amashu|ishu/.test(v)) return 'cabbage';
+    if (/carrot|karoti/.test(v)) return 'carrot';
+    return null;
+  }
+
+  /** Writes one sub-chapter with our own models (ML service /v1/lesson). */
+  private async writeLessonWithMenya(
+    lessonId: string,
+    input: {
+      courseTitle: string;
+      moduleTitle: string;
+      lessonTitle: string;
+      lessonHint: string | null;
+      crop: string | null;
+      language: Language;
+      minutes: number;
+    },
+  ): Promise<boolean> {
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      try {
+        const lesson = await this.chat.menyaLesson({
+          ...input,
+          language: input.language === Language.en ? 'en' : 'rw',
+          wordTarget: Math.min(400, Math.max(150, input.minutes * 40)),
+        });
+        await this.prisma.lesson.update({
+          where: { id: lessonId },
+          data: {
+            mainContent: lesson.body,
+            ...(lesson.summary ? { description: lesson.summary.slice(0, 2000) } : {}),
+            ...(lesson.objectives.length ? { learningObjectives: lesson.objectives } : {}),
+          },
+        });
+        const sources = lesson.sources.map((s) => `${s.source} p.${s.page}`).join('; ');
+        this.logger.log(
+          `Lesson "${input.lessonTitle}" written by ${lesson.engine} from: ${sources}` +
+            (lesson.review_notes.length ? ` | review: ${lesson.review_notes.join(' ')}` : ''),
+        );
+        return true;
+      } catch (error) {
+        this.logger.warn(
+          `Menya lesson attempt ${attempt} failed for "${input.lessonTitle}": ${(error as Error).message}`,
+        );
+      }
+    }
+    return false;
   }
 
   private async writeLessonWithRetry(input: {

@@ -28,7 +28,7 @@ import type {
 
 /** Shown when no free chat API key is configured yet. */
 export const WAITING_FOR_MODEL =
-  'Draft structure saved. Lesson text is written when GROQ_API_KEY or GEMINI_API_KEY is set.';
+  'Draft structure saved. Lesson text is written when the MenyaMuhinzi ML service (MENYA_RAG_BASE_URL) is reachable.';
 
 const requestSelect = {
   id: true,

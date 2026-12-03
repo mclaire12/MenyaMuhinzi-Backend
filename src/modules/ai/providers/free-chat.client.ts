@@ -3,6 +3,16 @@ import { ConfigService } from '@nestjs/config';
 
 export type ChatMessage = { role: 'system' | 'user' | 'assistant'; content: string };
 
+export interface MenyaLesson {
+  body: string;
+  summary: string;
+  objectives: string[];
+  body_en: string;
+  review_notes: string[];
+  sources: { source: string; page: number | string; crop?: string; score?: number }[];
+  engine: string;
+}
+
 /** Models known to work on current Groq free-tier keys (ordered preference). */
 const GROQ_MODEL_CANDIDATES = [
   'qwen/qwen3.8-27b',
@@ -22,7 +32,7 @@ export class FreeChatClient {
   constructor(private readonly config: ConfigService) {}
 
   get providerLabel(): string | null {
-    if (this.menyaRagBaseUrl) return 'menya-rag';
+    if (this.menyaRagBaseUrl) return 'MenyaMuhinzi models (Qwen3-4B + NLLB, approved knowledge base)';
     if (this.groqKey) return 'groq';
     if (this.geminiKey) return 'gemini';
     return null;
@@ -121,6 +131,113 @@ export class FreeChatClient {
     if (this.groqKey) return this.groq(messages, options);
     if (this.geminiKey) return this.gemini(messages, options);
     return null;
+  }
+
+  /** True when the MenyaMuhinzi ML service (our Qwen3-4B + NLLB + MMS voice) is configured. */
+  get menyaConfigured(): boolean {
+    return Boolean(this.menyaRagBaseUrl);
+  }
+
+  private menyaHeaders(): Record<string, string> {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (this.menyaRagApiKey) headers.Authorization = `Bearer ${this.menyaRagApiKey}`;
+    return headers;
+  }
+
+  /**
+   * One sub-chapter written by the ML service from the approved knowledge index
+   * (Qwen3-4B), translated to Kinyarwanda by NLLB + the MenyaMuhinzi glossary.
+   */
+  async menyaLesson(input: {
+    courseTitle: string;
+    moduleTitle: string;
+    lessonTitle: string;
+    lessonHint: string | null;
+    crop: string | null;
+    language: 'rw' | 'en';
+    wordTarget: number;
+  }): Promise<MenyaLesson> {
+    // Background job + polling: a lesson can take minutes, longer than proxy/tunnel time limits.
+    const submit = await fetch(`${this.menyaRagBaseUrl}/v1/lesson/jobs`, {
+      method: 'POST',
+      headers: this.menyaHeaders(),
+      body: JSON.stringify({
+        course_title: input.courseTitle.slice(0, 300),
+        module_title: input.moduleTitle.slice(0, 300),
+        lesson_title: input.lessonTitle.slice(0, 300),
+        lesson_hint: input.lessonHint?.slice(0, 1000) || null,
+        crop: input.crop,
+        language: input.language,
+        word_target: input.wordTarget,
+      }),
+      signal: AbortSignal.timeout(60_000),
+    });
+    const job = (await submit.json().catch(() => ({}))) as { job_id?: string; detail?: unknown };
+    if (!submit.ok || !job.job_id) {
+      throw new Error(`Menya lesson writer: ${typeof job.detail === 'string' ? job.detail : `HTTP ${submit.status}`}`);
+    }
+    const deadline = Date.now() + Math.max(this.menyaRagTimeoutMs, 600_000);
+    let raw: Partial<MenyaLesson> = {};
+    for (;;) {
+      if (Date.now() > deadline) throw new Error('Menya lesson writer: timed out waiting for the lesson');
+      await new Promise((resolve) => setTimeout(resolve, 5_000));
+      const poll = await fetch(`${this.menyaRagBaseUrl}/v1/lesson/jobs/${job.job_id}`, {
+        headers: this.menyaHeaders(),
+        signal: AbortSignal.timeout(30_000),
+      }).catch(() => null);
+      if (!poll?.ok) continue; // transient tunnel/network hiccup: keep waiting
+      const state = (await poll.json()) as { status: string; result?: Partial<MenyaLesson>; error?: string };
+      if (state.status === 'failed') throw new Error(`Menya lesson writer: ${state.error ?? 'failed'}`);
+      if (state.status === 'done') {
+        raw = state.result ?? {};
+        break;
+      }
+    }
+    if (!raw.body?.trim()) throw new Error('Menya lesson writer returned an empty lesson');
+    return {
+      body: raw.body.trim(),
+      summary: raw.summary?.trim() ?? '',
+      objectives: Array.isArray(raw.objectives) ? raw.objectives : [],
+      body_en: raw.body_en ?? '',
+      review_notes: Array.isArray(raw.review_notes) ? raw.review_notes : [],
+      sources: Array.isArray(raw.sources) ? raw.sources : [],
+      engine: raw.engine ?? 'menyamuhinzi',
+    };
+  }
+
+  /** Kinyarwanda speech from our MMS voice model as WAV bytes; null when unavailable. */
+  async menyaSpeech(text: string): Promise<{ wav: Buffer; model: string } | null> {
+    if (!this.menyaRagBaseUrl) return null;
+    const response = await fetch(`${this.menyaRagBaseUrl}/v1/tts`, {
+      method: 'POST',
+      headers: this.menyaHeaders(),
+      body: JSON.stringify({ text }),
+      signal: AbortSignal.timeout(120_000),
+    });
+    if (!response.ok) {
+      this.logger.warn(`Menya voice failed: HTTP ${response.status}`);
+      return null;
+    }
+    const wav = Buffer.from(await response.arrayBuffer());
+    if (wav.length < 100) return null;
+    return { wav, model: response.headers.get('x-voice-model') ?? 'facebook/mms-tts-kin' };
+  }
+
+  /** Kinyarwanda transcription from our NeMo STT model (nvidia/stt_rw_conformer_transducer_large); null when unavailable. */
+  async menyaTranscribe(base64: string, mimeType: string): Promise<string | null> {
+    if (!this.menyaRagBaseUrl || !base64) return null;
+    const response = await fetch(`${this.menyaRagBaseUrl}/v1/stt`, {
+      method: 'POST',
+      headers: this.menyaHeaders(),
+      body: JSON.stringify({ audio_base64: base64, mime_type: mimeType }),
+      signal: AbortSignal.timeout(120_000),
+    });
+    if (!response.ok) {
+      this.logger.warn(`Menya transcription failed: HTTP ${response.status}`);
+      return null;
+    }
+    const body = (await response.json().catch(() => ({}))) as { text?: string };
+    return body.text?.trim() || null;
   }
 
   /** Route side-path generation through Colab /v1/ask (not cloud LLMs). */
