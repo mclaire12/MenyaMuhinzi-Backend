@@ -12,8 +12,8 @@ const GROQ_MODEL_CANDIDATES = [
 
 /**
  * Lightweight chat client for teaching / course generation outside the BullMQ
- * assistant pipeline. Prefers Groq (free), then Gemini (free), then returns null
- * so callers can fall back to templates.
+ * assistant pipeline. Prefers the Colab menya-rag service when configured, then
+ * legacy Groq/Gemini only if MENYA_RAG_BASE_URL is unset, else null (templates).
  */
 @Injectable()
 export class FreeChatClient {
@@ -22,9 +22,35 @@ export class FreeChatClient {
   constructor(private readonly config: ConfigService) {}
 
   get providerLabel(): string | null {
+    if (this.menyaRagBaseUrl) return 'menya-rag';
     if (this.groqKey) return 'groq';
     if (this.geminiKey) return 'gemini';
     return null;
+  }
+
+  private get menyaRagBaseUrl(): string {
+    return (
+      this.config.get<string>('ai.menyaRagBaseUrl') ??
+      process.env.MENYA_RAG_BASE_URL ??
+      ''
+    )
+      .trim()
+      .replace(/\/+$/, '');
+  }
+
+  private get menyaRagApiKey(): string {
+    return (
+      this.config.get<string>('ai.menyaRagApiKey') ??
+      process.env.MENYA_RAG_API_KEY ??
+      ''
+    ).trim();
+  }
+
+  private get menyaRagTimeoutMs(): number {
+    const raw =
+      this.config.get<number>('ai.menyaRagTimeoutMs') ?? process.env.MENYA_RAG_TIMEOUT_MS;
+    const parsed = typeof raw === 'number' ? raw : Number(raw);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 180_000;
   }
 
   private get groqKey(): string {
@@ -64,6 +90,14 @@ export class FreeChatClient {
     options?: { maxTokens?: number; temperature?: number },
     model?: string | null,
   ) {
+    if (this.menyaRagBaseUrl) {
+      try {
+        return await this.menyaRag(messages, 'rw');
+      } catch (error) {
+        this.logger.warn(`Menya RAG (Kinyarwanda) failed: ${(error as Error).message}`);
+        return null;
+      }
+    }
     if (this.geminiKey) {
       try {
         return await this.gemini(messages, options, model ?? undefined);
@@ -76,9 +110,52 @@ export class FreeChatClient {
   }
 
   async complete(messages: ChatMessage[], options?: { maxTokens?: number; temperature?: number }) {
+    if (this.menyaRagBaseUrl) {
+      try {
+        return await this.menyaRag(messages, 'en');
+      } catch (error) {
+        this.logger.warn(`Menya RAG failed: ${(error as Error).message}`);
+        return null;
+      }
+    }
     if (this.groqKey) return this.groq(messages, options);
     if (this.geminiKey) return this.gemini(messages, options);
     return null;
+  }
+
+  /** Route side-path generation through Colab /v1/ask (not cloud LLMs). */
+  private async menyaRag(messages: ChatMessage[], language: 'rw' | 'en'): Promise<string | null> {
+    const question =
+      [...messages].reverse().find((m) => m.role === 'user')?.content?.trim() ||
+      messages.map((m) => m.content).join('\n').trim();
+    if (!question) return null;
+
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (this.menyaRagApiKey) {
+      headers.Authorization = `Bearer ${this.menyaRagApiKey}`;
+    }
+
+    const response = await fetch(`${this.menyaRagBaseUrl}/v1/ask`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ question, language, use_web: false }),
+      signal: AbortSignal.timeout(this.menyaRagTimeoutMs),
+    });
+    const raw = (await response.json().catch(() => ({}))) as {
+      answer?: string;
+      answer_kin?: string;
+      answer_en?: string;
+      detail?: string;
+    };
+    if (!response.ok) {
+      throw new Error(raw.detail ?? `Menya RAG HTTP ${response.status}`);
+    }
+    const content =
+      raw.answer?.trim() ||
+      (language === 'rw' ? raw.answer_kin?.trim() : undefined) ||
+      raw.answer_en?.trim() ||
+      '';
+    return content || null;
   }
 
   private async groq(

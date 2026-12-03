@@ -123,12 +123,15 @@ export const knowledgeConfig = registerAs('knowledge', () => ({
   workerConcurrency: Number(process.env.KNOWLEDGE_WORKER_CONCURRENCY ?? 2),
 }));
 
-/** No AI provider settings or keys exist yet: providers are registered in code, not configured here. */
+/** AI orchestration + preferred Colab menya-rag provider settings (keys never stored on AiModel). */
 export const aiConfig = registerAs('ai', () => ({
   workerEnabled: process.env.AI_WORKER_ENABLED !== 'false',
   workerConcurrency: Number(process.env.AI_WORKER_CONCURRENCY ?? 2),
   requestAttempts: Number(process.env.AI_REQUEST_ATTEMPTS ?? 3),
   contextMaxChars: Number(process.env.AI_CONTEXT_MAX_CHARS ?? 8000),
+  menyaRagBaseUrl: optional(process.env.MENYA_RAG_BASE_URL),
+  menyaRagApiKey: optional(process.env.MENYA_RAG_API_KEY),
+  menyaRagTimeoutMs: Number(process.env.MENYA_RAG_TIMEOUT_MS ?? 180_000),
 }));
 
 /** No SMS, email, push, USSD or IVR provider settings or keys exist: providers are registered in code. */
