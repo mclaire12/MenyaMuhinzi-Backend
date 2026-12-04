@@ -85,6 +85,8 @@ export class CourseGenerationFillerService {
       let wrote = 0;
       let skipped = 0;
       let failed = 0;
+      // Our models: several lessons are written at the same time (MENYA_LESSON_CONCURRENCY, default 3).
+      const menyaTasks: (() => Promise<boolean>)[] = [];
       for (const module of request.course.modules) {
         for (const lesson of module.lessons) {
           if (lesson.mainContent && lesson.mainContent.trim().length > 80) {
@@ -92,17 +94,17 @@ export class CourseGenerationFillerService {
             continue;
           }
           if (useMenya) {
-            const ok = await this.writeLessonWithMenya(lesson.id, {
-              courseTitle: request.course.title,
-              moduleTitle: module.title,
-              lessonTitle: lesson.title,
-              lessonHint: lesson.description,
-              crop,
-              language,
-              minutes: lesson.estimatedDurationMinutes,
-            });
-            if (ok) wrote += 1;
-            else failed += 1;
+            menyaTasks.push(() =>
+              this.writeLessonWithMenya(lesson.id, {
+                courseTitle: request.course.title,
+                moduleTitle: module.title,
+                lessonTitle: lesson.title,
+                lessonHint: lesson.description,
+                crop,
+                language,
+                minutes: lesson.estimatedDurationMinutes,
+              }),
+            );
             continue;
           }
           if (wrote > 0) {
@@ -134,6 +136,23 @@ export class CourseGenerationFillerService {
           });
           wrote += 1;
         }
+      }
+
+      if (menyaTasks.length) {
+        // The CPU ML service writes one lesson at a time, so parallel calls only help on the GPU writer.
+        const workers = this.chat.lessonGpuConfigured
+          ? Math.max(1, Number(process.env.MENYA_LESSON_CONCURRENCY ?? 3) || 1)
+          : 1;
+        let next = 0;
+        await Promise.all(
+          Array.from({ length: Math.min(workers, menyaTasks.length) }, async () => {
+            while (next < menyaTasks.length) {
+              const task = menyaTasks[next++];
+              if (await task()) wrote += 1;
+              else failed += 1;
+            }
+          }),
+        );
       }
 
       if (failed > 0) {

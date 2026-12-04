@@ -157,6 +157,84 @@ export class FreeChatClient {
     language: 'rw' | 'en';
     wordTarget: number;
   }): Promise<MenyaLesson> {
+    // Same lesson logic on the ZeroGPU lesson writer first (seconds instead of minutes); the CPU
+    // ML service below stays the fallback.
+    if (this.lessonGpuUrl) {
+      try {
+        return await this.menyaLessonGpu(input);
+      } catch (error) {
+        this.logger.warn(`GPU lesson writer failed, using the CPU ML service: ${(error as Error).message}`);
+      }
+    }
+    return this.menyaLessonCpu(input);
+  }
+
+  /** True when lessons go to the ZeroGPU lesson writer (several can run at the same time). */
+  get lessonGpuConfigured(): boolean {
+    return Boolean(this.lessonGpuUrl);
+  }
+
+  private get lessonGpuUrl(): string {
+    return (process.env.MENYA_LESSON_GPU_URL ?? '').trim().replace(/\/$/, '');
+  }
+
+  private lessonPayload(input: Parameters<FreeChatClient['menyaLesson']>[0]) {
+    return {
+      course_title: input.courseTitle.slice(0, 300),
+      module_title: input.moduleTitle.slice(0, 300),
+      lesson_title: input.lessonTitle.slice(0, 300),
+      lesson_hint: input.lessonHint?.slice(0, 1000) || null,
+      crop: input.crop,
+      language: input.language,
+      word_target: input.wordTarget,
+    };
+  }
+
+  private normalizeLesson(raw: Partial<MenyaLesson>): MenyaLesson {
+    if (!raw.body?.trim()) throw new Error('Menya lesson writer returned an empty lesson');
+    return {
+      body: raw.body.trim(),
+      summary: raw.summary?.trim() ?? '',
+      objectives: Array.isArray(raw.objectives) ? raw.objectives : [],
+      body_en: raw.body_en ?? '',
+      review_notes: Array.isArray(raw.review_notes) ? raw.review_notes : [],
+      sources: Array.isArray(raw.sources) ? raw.sources : [],
+      engine: raw.engine ?? 'menyamuhinzi',
+    };
+  }
+
+  /** Gradio API of the ZeroGPU Space; the HF token makes the call use the PRO GPU quota. */
+  private async menyaLessonGpu(input: Parameters<FreeChatClient['menyaLesson']>[0]): Promise<MenyaLesson> {
+    const token = (process.env.MENYA_LESSON_HF_TOKEN ?? '').trim();
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const request = JSON.stringify({ ...this.lessonPayload(input), api_key: this.menyaRagApiKey || undefined });
+    const submit = await fetch(`${this.lessonGpuUrl}/gradio_api/call/write_lesson`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ data: [request] }),
+      signal: AbortSignal.timeout(60_000),
+    });
+    const queued = (await submit.json().catch(() => ({}))) as { event_id?: string };
+    if (!submit.ok || !queued.event_id) throw new Error(`submit HTTP ${submit.status}`);
+    const stream = await fetch(`${this.lessonGpuUrl}/gradio_api/call/write_lesson/${queued.event_id}`, {
+      headers,
+      signal: AbortSignal.timeout(900_000),
+    });
+    const text = await stream.text();
+    const done = text.match(/event:\s*complete\s*\ndata:\s*(.+)/);
+    if (!done) {
+      const failed = text.match(/event:\s*error\s*\ndata:\s*(.*)/);
+      throw new Error(`GPU writer error: ${failed?.[1]?.slice(0, 300) || text.slice(-300) || stream.status}`);
+    }
+    const [payload] = JSON.parse(done[1]) as [string];
+    const raw = JSON.parse(payload) as Partial<MenyaLesson> & { error?: string; seconds?: number };
+    if (raw.error) throw new Error(raw.error);
+    this.logger.log(`GPU lesson "${input.lessonTitle}" written in ${raw.seconds ?? '?'}s`);
+    return this.normalizeLesson(raw);
+  }
+
+  private async menyaLessonCpu(input: Parameters<FreeChatClient['menyaLesson']>[0]): Promise<MenyaLesson> {
     // Background job + polling: a lesson can take minutes, longer than proxy/tunnel time limits.
     const submit = await fetch(`${this.menyaRagBaseUrl}/v1/lesson/jobs`, {
       method: 'POST',
