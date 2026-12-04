@@ -15,6 +15,7 @@ jest.mock('./orchestration/ai-orchestrator.service', () => ({
 
 import { AiModule } from './ai.module';
 import { AI_PROVIDERS } from './orchestration/ai.interfaces';
+import { GeminiAiProvider } from './providers/gemini.provider';
 import { GroqAiProvider } from './providers/groq.provider';
 import { MenyaRagAiProvider } from './providers/menya-rag.provider';
 
@@ -27,7 +28,7 @@ describe('AiModule', () => {
         provider !== null &&
         (provider as { provide?: unknown }).provide === AI_PROVIDERS,
     );
-    expect(binding?.inject).toEqual([MenyaRagAiProvider, GroqAiProvider]);
+    expect(binding?.inject).toEqual([MenyaRagAiProvider, GroqAiProvider, GeminiAiProvider]);
     expect(typeof binding?.useFactory).toBe('function');
   });
 
@@ -36,7 +37,11 @@ describe('AiModule', () => {
     const binding = providers.find(
       (provider): provider is {
         provide: symbol;
-        useFactory: (rag: MenyaRagAiProvider, groq: GroqAiProvider) => unknown[];
+        useFactory: (
+          rag: MenyaRagAiProvider,
+          groq: GroqAiProvider,
+          gemini: GeminiAiProvider,
+        ) => unknown[];
         inject: unknown[];
       } =>
         typeof provider === 'object' &&
@@ -45,6 +50,10 @@ describe('AiModule', () => {
     );
     const rag = { isConfigured: true, id: 'menya-rag' } as MenyaRagAiProvider;
     const groq = { isConfigured: true, id: 'groq' } as GroqAiProvider;
-    expect(binding?.useFactory(rag, groq)).toEqual([rag]);
+    const noGemini = { isConfigured: false, id: 'gemini' } as GeminiAiProvider;
+    expect(binding?.useFactory(rag, groq, noGemini)).toEqual([rag]);
+    // With a Gemini key both are bound; the model configuration picks primary/fallback.
+    const gemini = { isConfigured: true, id: 'gemini' } as GeminiAiProvider;
+    expect(binding?.useFactory(rag, groq, gemini)).toEqual([gemini, rag]);
   });
 });

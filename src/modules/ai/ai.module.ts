@@ -38,6 +38,7 @@ import { TemplatePromptAssembler } from './orchestration/prompt-assembler';
 import { BasicResponseValidator } from './orchestration/response-validator';
 import { FreeChatClient } from './providers/free-chat.client';
 import { GeminiSpeechService } from './providers/gemini-speech.service';
+import { GeminiAiProvider } from './providers/gemini.provider';
 import { GroqAiProvider } from './providers/groq.provider';
 import { MenyaRagAiProvider } from './providers/menya-rag.provider';
 import { AiPromptsService } from './prompts/ai-prompts.service';
@@ -72,18 +73,26 @@ import { AiUsageService } from './usage/ai-usage.service';
     AiRequestWorker,
     MenyaRagAiProvider,
     GroqAiProvider,
+    GeminiAiProvider,
     FreeChatClient,
     GeminiSpeechService,
     {
       provide: AI_PROVIDERS,
-      useFactory: (rag: MenyaRagAiProvider, groq: GroqAiProvider): AiProvider[] => {
+      useFactory: (
+        rag: MenyaRagAiProvider,
+        groq: GroqAiProvider,
+        gemini: GeminiAiProvider,
+      ): AiProvider[] => {
         const providers: AiProvider[] = [];
+        // Gemini (GEMINI_API_KEY): fast Kinyarwanda/English answers. Which model answers is
+        // chosen by the assistant's model configuration (primary, then fallback).
+        if (gemini.isConfigured) providers.push(gemini);
         if (rag.isConfigured) providers.push(rag); // Colab first
         // Do NOT bind Groq when menya-rag is configured — user wants Colab only
         else if (groq.isConfigured) providers.push(groq); // legacy fallback only if Colab URL unset
         return providers;
       },
-      inject: [MenyaRagAiProvider, GroqAiProvider],
+      inject: [MenyaRagAiProvider, GroqAiProvider, GeminiAiProvider],
     },
     { provide: KNOWLEDGE_RETRIEVER, useClass: ApprovedKnowledgeRetriever },
     { provide: CONTEXT_BUILDER, useClass: DefaultContextBuilder },

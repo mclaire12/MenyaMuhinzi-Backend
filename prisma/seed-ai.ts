@@ -103,6 +103,54 @@ export async function seedAi(prisma: PrismaClient): Promise<void> {
     },
   });
 
+  // Gemini 3.5 Flash-Lite (free tier): about 3 s per answer, good Kinyarwanda and English.
+  // Primary whenever GEMINI_API_KEY is set; the CPU menya-rag model is then the fallback.
+  // ("gemini-flash-latest" was tried first but took minutes per answer: retired below.)
+  await prisma.aiModel.updateMany({
+    where: { provider: 'gemini', modelName: 'gemini-flash-latest' },
+    data: { status: AiRecordStatus.INACTIVE },
+  });
+  const gemini = await prisma.aiModel.upsert({
+    where: {
+      provider_modelName_modelVersion: {
+        provider: 'gemini',
+        modelName: 'gemini-3.5-flash-lite',
+        modelVersion: 'latest',
+      },
+    },
+    update: {
+      displayName: 'Google Gemini 3.5 Flash-Lite',
+      status: AiRecordStatus.ACTIVE,
+      capabilities: [AiCapability.TEXT_GENERATION],
+      supportedLanguages: [Language.rw, Language.en],
+      maxOutputTokens: 2048,
+      contextWindowTokens: 1000000,
+    },
+    create: {
+      provider: 'gemini',
+      modelName: 'gemini-3.5-flash-lite',
+      modelVersion: 'latest',
+      displayName: 'Google Gemini 3.5 Flash-Lite',
+      capabilities: [AiCapability.TEXT_GENERATION],
+      supportedLanguages: [Language.rw, Language.en],
+      maxOutputTokens: 2048,
+      contextWindowTokens: 1000000,
+      status: AiRecordStatus.ACTIVE,
+      createdById: admin.id,
+      versions: {
+        create: {
+          version: 1,
+          snapshot: { provider: 'gemini', modelName: 'gemini-3.5-flash-lite' },
+          changeNote: 'Gemini Flash for fast Kinyarwanda/English answers',
+          changedById: admin.id,
+        },
+      },
+    },
+  });
+  const useGemini = Boolean(process.env.GEMINI_API_KEY?.trim());
+  const primaryModelId = useGemini ? gemini.id : model.id;
+  const fallbackModelId = useGemini ? model.id : null;
+
   let prompt = await prisma.aiPromptTemplate.findUnique({ where: { code: 'FARMER_ASSISTANT_SYSTEM' } });
   if (!prompt) {
     prompt = await prisma.aiPromptTemplate.create({
@@ -219,21 +267,30 @@ export async function seedAi(prisma: PrismaClient): Promise<void> {
       data: {
         assistantId: assistant.id,
         version: (latest?.version ?? 0) + 1,
-        primaryModelId: model.id,
+        primaryModelId,
+        fallbackModelId,
         requiredCapabilities: [AiCapability.TEXT_GENERATION],
         parameters: { temperature: 0.4, maxOutputTokens: 1200 },
         status: RecordStatus.ACTIVE,
         effectiveFrom: new Date(),
-        changeNote: 'Seed Colab menya-rag model for farmer assistant',
+        changeNote: useGemini
+          ? 'Gemini Flash primary, Colab menya-rag fallback'
+          : 'Seed Colab menya-rag model for farmer assistant',
         createdById: admin.id,
       },
     });
-  } else if (activeConfig.primaryModelId !== model.id) {
+  } else if (
+    activeConfig.primaryModelId !== primaryModelId ||
+    activeConfig.fallbackModelId !== fallbackModelId
+  ) {
     await prisma.aiAssistantModelConfiguration.update({
       where: { id: activeConfig.id },
       data: {
-        primaryModelId: model.id,
-        changeNote: 'Point FARMER_GENERAL at Colab menya-rag',
+        primaryModelId,
+        fallbackModelId,
+        changeNote: useGemini
+          ? 'Gemini Flash primary, Colab menya-rag fallback'
+          : 'Point FARMER_GENERAL at Colab menya-rag',
       },
     });
   }
