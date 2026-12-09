@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createHash } from 'node:crypto';
+import { FreeChatClient } from './free-chat.client';
 
 const API = 'https://generativelanguage.googleapis.com/v1beta';
 
@@ -44,7 +45,10 @@ export class GeminiSpeechService {
   private ttsShape: 'voice' | 'prebuilt' = 'voice';
   private styleSupported = true;
 
-  constructor(private readonly config: ConfigService) {}
+  constructor(
+    private readonly config: ConfigService,
+    private readonly menya: FreeChatClient,
+  ) {}
 
   private get key(): string {
     return (
@@ -55,8 +59,14 @@ export class GeminiSpeechService {
     ).trim();
   }
 
+  /** Gemini key present (used for transcription and as a voice fallback). */
   get configured(): boolean {
     return Boolean(this.key);
+  }
+
+  /** Any Kinyarwanda voice available: our MMS model first, Gemini as fallback. */
+  get voiceConfigured(): boolean {
+    return this.menya.menyaConfigured || this.configured;
   }
 
   get voice(): string {
@@ -65,6 +75,10 @@ export class GeminiSpeechService {
   }
 
   async status() {
+    if (this.menya.menyaConfigured) {
+      const text = this.configured ? (await this.resolveModels()).text : null;
+      return { configured: true, tts: 'facebook/mms-tts-kin (MenyaMuhinzi ML service)', text, voice: 'menyamuhinzi-mms-kin' };
+    }
     if (!this.configured) return { configured: false, tts: null, text: null, voice: this.voice };
     const models = await this.resolveModels();
     return { configured: true, tts: models.tts, text: models.text, voice: this.voice };
@@ -130,7 +144,24 @@ export class GeminiSpeechService {
   /** Female Kinyarwanda voice as WAV (base64); null when Gemini is unavailable. */
   async synthesize(text: string, voice = this.voice): Promise<SynthesizedSpeech | null> {
     const clean = text.replace(/\s+/g, ' ').trim().slice(0, 2500);
-    if (!clean || !this.configured) return null;
+    if (!clean) return null;
+    if (this.menya.menyaConfigured) {
+      const key = createHash('sha256').update(`menya|${clean}`).digest('hex');
+      const hit = this.cache.get(key);
+      if (hit) return hit;
+      try {
+        const own = await this.menya.menyaSpeech(clean);
+        if (own) {
+          const result: SynthesizedSpeech = { base64: own.wav.toString('base64'), mimeType: 'audio/wav', voice: own.model };
+          if (this.cache.size >= CACHE_LIMIT) this.cache.delete(this.cache.keys().next().value as string);
+          this.cache.set(key, result);
+          return result;
+        }
+      } catch (error) {
+        this.logger.warn(`MenyaMuhinzi voice failed: ${(error as Error).message}`);
+      }
+    }
+    if (!this.configured) return null;
     const cacheKey = createHash('sha256').update(`${voice}|${clean}`).digest('hex');
     const cached = this.cache.get(cacheKey);
     if (cached) return cached;
@@ -188,7 +219,16 @@ export class GeminiSpeechService {
 
   /** What the farmer said, as Kinyarwanda text; null when nothing usable was heard. */
   async transcribe(base64: string, mimeType: string): Promise<string | null> {
-    if (!this.configured || !base64) return null;
+    if (!base64) return null;
+    if (this.menya.menyaConfigured) {
+      try {
+        const own = await this.menya.menyaTranscribe(base64, mimeType);
+        if (own) return own;
+      } catch (error) {
+        this.logger.warn(`MenyaMuhinzi transcription failed: ${(error as Error).message}`);
+      }
+    }
+    if (!this.configured) return null;
     const model = await this.textModel();
     if (!model) return null;
     const response = await fetch(`${API}/models/${model}:generateContent`, {

@@ -9,9 +9,9 @@ import {
 import { RoleCode } from '../src/modules/roles/rbac.constants';
 
 /**
- * Idempotently seeds a Groq chat model, farmer assistant, system prompt and
- * active model configuration so the free Groq provider can answer once
- * GROQ_API_KEY is set.
+ * Idempotently seeds the Colab menya-rag chat model as the primary farmer assistant
+ * provider, plus a legacy Groq model kept inactive for fallback when MENYA_RAG_BASE_URL
+ * is unset.
  */
 export async function seedAi(prisma: PrismaClient): Promise<void> {
   const admin =
@@ -26,7 +26,8 @@ export async function seedAi(prisma: PrismaClient): Promise<void> {
     return;
   }
 
-  const model = await prisma.aiModel.upsert({
+  // Legacy Groq model — kept for reference / inactive fallback seed; not primary.
+  await prisma.aiModel.upsert({
     where: {
       provider_modelName_modelVersion: {
         provider: 'groq',
@@ -35,8 +36,8 @@ export async function seedAi(prisma: PrismaClient): Promise<void> {
       },
     },
     update: {
-      displayName: 'Groq GPT-OSS 20B (free)',
-      status: AiRecordStatus.ACTIVE,
+      displayName: 'Groq GPT-OSS 20B (legacy fallback)',
+      status: AiRecordStatus.INACTIVE,
       capabilities: [AiCapability.TEXT_GENERATION],
       supportedLanguages: [Language.rw, Language.en],
       maxOutputTokens: 4096,
@@ -46,23 +47,109 @@ export async function seedAi(prisma: PrismaClient): Promise<void> {
       provider: 'groq',
       modelName: 'openai/gpt-oss-20b',
       modelVersion: 'latest',
-      displayName: 'Groq GPT-OSS 20B (free)',
+      displayName: 'Groq GPT-OSS 20B (legacy fallback)',
       capabilities: [AiCapability.TEXT_GENERATION],
       supportedLanguages: [Language.rw, Language.en],
       maxOutputTokens: 4096,
       contextWindowTokens: 128000,
-      status: AiRecordStatus.ACTIVE,
+      status: AiRecordStatus.INACTIVE,
       createdById: admin.id,
       versions: {
         create: {
           version: 1,
           snapshot: { provider: 'groq', modelName: 'openai/gpt-oss-20b' },
-          changeNote: 'Initial seed',
+          changeNote: 'Initial seed (legacy)',
           changedById: admin.id,
         },
       },
     },
   });
+
+  const model = await prisma.aiModel.upsert({
+    where: {
+      provider_modelName_modelVersion: {
+        provider: 'menya-rag',
+        modelName: 'Qwen/Qwen3-4B-Instruct-2507',
+        modelVersion: 'latest',
+      },
+    },
+    update: {
+      displayName: 'MenyaMuhinzi Colab Qwen3-4B RAG',
+      status: AiRecordStatus.ACTIVE,
+      capabilities: [AiCapability.TEXT_GENERATION],
+      supportedLanguages: [Language.rw, Language.en],
+      maxOutputTokens: 4096,
+      contextWindowTokens: 32768,
+    },
+    create: {
+      provider: 'menya-rag',
+      modelName: 'Qwen/Qwen3-4B-Instruct-2507',
+      modelVersion: 'latest',
+      displayName: 'MenyaMuhinzi Colab Qwen3-4B RAG',
+      capabilities: [AiCapability.TEXT_GENERATION],
+      supportedLanguages: [Language.rw, Language.en],
+      maxOutputTokens: 4096,
+      contextWindowTokens: 32768,
+      status: AiRecordStatus.ACTIVE,
+      createdById: admin.id,
+      versions: {
+        create: {
+          version: 1,
+          snapshot: { provider: 'menya-rag', modelName: 'Qwen/Qwen3-4B-Instruct-2507' },
+          changeNote: 'Initial Colab RAG seed',
+          changedById: admin.id,
+        },
+      },
+    },
+  });
+
+  // Gemini 3.5 Flash-Lite (free tier): about 3 s per answer, good Kinyarwanda and English.
+  // Primary whenever GEMINI_API_KEY is set; the CPU menya-rag model is then the fallback.
+  // ("gemini-flash-latest" was tried first but took minutes per answer: retired below.)
+  await prisma.aiModel.updateMany({
+    where: { provider: 'gemini', modelName: 'gemini-flash-latest' },
+    data: { status: AiRecordStatus.INACTIVE },
+  });
+  const gemini = await prisma.aiModel.upsert({
+    where: {
+      provider_modelName_modelVersion: {
+        provider: 'gemini',
+        modelName: 'gemini-3.5-flash-lite',
+        modelVersion: 'latest',
+      },
+    },
+    update: {
+      displayName: 'Google Gemini 3.5 Flash-Lite',
+      status: AiRecordStatus.ACTIVE,
+      capabilities: [AiCapability.TEXT_GENERATION],
+      supportedLanguages: [Language.rw, Language.en],
+      maxOutputTokens: 2048,
+      contextWindowTokens: 1000000,
+    },
+    create: {
+      provider: 'gemini',
+      modelName: 'gemini-3.5-flash-lite',
+      modelVersion: 'latest',
+      displayName: 'Google Gemini 3.5 Flash-Lite',
+      capabilities: [AiCapability.TEXT_GENERATION],
+      supportedLanguages: [Language.rw, Language.en],
+      maxOutputTokens: 2048,
+      contextWindowTokens: 1000000,
+      status: AiRecordStatus.ACTIVE,
+      createdById: admin.id,
+      versions: {
+        create: {
+          version: 1,
+          snapshot: { provider: 'gemini', modelName: 'gemini-3.5-flash-lite' },
+          changeNote: 'Gemini Flash for fast Kinyarwanda/English answers',
+          changedById: admin.id,
+        },
+      },
+    },
+  });
+  const useGemini = Boolean(process.env.GEMINI_API_KEY?.trim());
+  const primaryModelId = useGemini ? gemini.id : model.id;
+  const fallbackModelId = useGemini ? model.id : null;
 
   let prompt = await prisma.aiPromptTemplate.findUnique({ where: { code: 'FARMER_ASSISTANT_SYSTEM' } });
   if (!prompt) {
@@ -120,7 +207,8 @@ export async function seedAi(prisma: PrismaClient): Promise<void> {
         name: 'Umufasha w’ubuhinzi',
         assistantType: 'GENERAL_AGRICULTURE',
         purpose: 'Help smartphone and basic-phone farmers with crop and learning questions',
-        description: 'Default MenyaMuhinzi farmer assistant powered by Groq (free tier).',
+        description:
+          'Default MenyaMuhinzi farmer assistant powered by Colab menya-rag (Qwen3-4B + BGE-M3 + FAISS).',
         supportedLanguages: [Language.rw, Language.en],
         defaultLanguage: Language.rw,
         allowedRoles: [
@@ -143,10 +231,14 @@ export async function seedAi(prisma: PrismaClient): Promise<void> {
         },
       },
     });
-  } else if (assistant.status !== AiRecordStatus.ACTIVE) {
+  } else {
     assistant = await prisma.aiAssistant.update({
       where: { id: assistant.id },
-      data: { status: AiRecordStatus.ACTIVE },
+      data: {
+        status: AiRecordStatus.ACTIVE,
+        description:
+          'Default MenyaMuhinzi farmer assistant powered by Colab menya-rag (Qwen3-4B + BGE-M3 + FAISS).',
+      },
     });
   }
 
@@ -175,19 +267,31 @@ export async function seedAi(prisma: PrismaClient): Promise<void> {
       data: {
         assistantId: assistant.id,
         version: (latest?.version ?? 0) + 1,
-        primaryModelId: model.id,
+        primaryModelId,
+        fallbackModelId,
         requiredCapabilities: [AiCapability.TEXT_GENERATION],
         parameters: { temperature: 0.4, maxOutputTokens: 1200 },
         status: RecordStatus.ACTIVE,
         effectiveFrom: new Date(),
-        changeNote: 'Seed Groq free model for farmer assistant',
+        changeNote: useGemini
+          ? 'Gemini Flash primary, Colab menya-rag fallback'
+          : 'Seed Colab menya-rag model for farmer assistant',
         createdById: admin.id,
       },
     });
-  } else if (activeConfig.primaryModelId !== model.id) {
+  } else if (
+    activeConfig.primaryModelId !== primaryModelId ||
+    activeConfig.fallbackModelId !== fallbackModelId
+  ) {
     await prisma.aiAssistantModelConfiguration.update({
       where: { id: activeConfig.id },
-      data: { primaryModelId: model.id },
+      data: {
+        primaryModelId,
+        fallbackModelId,
+        changeNote: useGemini
+          ? 'Gemini Flash primary, Colab menya-rag fallback'
+          : 'Point FARMER_GENERAL at Colab menya-rag',
+      },
     });
   }
 }

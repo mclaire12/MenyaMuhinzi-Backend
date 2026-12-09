@@ -127,6 +127,27 @@ class SynthesizeSpeechDto {
   text: string;
 }
 
+class TranscribeSpeechDto {
+  @ApiProperty({ description: 'Recorded audio (WAV preferred), base64-encoded.' })
+  @IsString()
+  @MinLength(16)
+  audioBase64: string;
+
+  @ApiPropertyOptional({ example: 'audio/wav' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  mimeType?: string;
+}
+
+/** Listen tab and phone simulator: same Gemini / Menya STT stack. */
+const VOICE_LEARN_ROLES = [
+  RoleCode.Admin,
+  RoleCode.Facilitator,
+  RoleCode.BasicPhoneFarmer,
+  RoleCode.SmartphoneFarmer,
+];
+
 const admin = (permission: Permission) => ({ roles: [RoleCode.Admin], permissions: [permission] });
 
 @ApiTags('IVR admin')
@@ -154,14 +175,14 @@ export class AdminIvrController {
   }
 
   @Get('speech/status')
-  @Authorize({ roles: [RoleCode.Admin, RoleCode.BasicPhoneFarmer, RoleCode.SmartphoneFarmer] })
+  @Authorize({ roles: VOICE_LEARN_ROLES })
   @ApiOperation({ summary: 'Kinyarwanda voice (Gemini) availability for the phone simulator' })
   speechStatus() {
     return this.speech.status();
   }
 
   @Post('speech/synthesize')
-  @Authorize({ roles: [RoleCode.Admin, RoleCode.BasicPhoneFarmer, RoleCode.SmartphoneFarmer] })
+  @Authorize({ roles: VOICE_LEARN_ROLES })
   @ApiOperation({
     summary: 'Speak Kinyarwanda text with the female IVR voice',
     description: 'Returns base64 WAV. Used by the phone simulator and the smartphone Listen tab. 503 when no Gemini key is configured (clients then use the browser voice).',
@@ -170,6 +191,19 @@ export class AdminIvrController {
     const audio = await this.speech.synthesize(dto.text);
     if (!audio) throw new ServiceUnavailableException('Kinyarwanda voice is not available');
     return { audioBase64: audio.base64, mimeType: audio.mimeType, voice: audio.voice };
+  }
+
+  @Post('speech/transcribe')
+  @Authorize({ roles: VOICE_LEARN_ROLES })
+  @ApiOperation({
+    summary: 'Transcribe farmer speech to Kinyarwanda text',
+    description:
+      'Used when smartphone users ask a question by voice on the Listen (Umva) tab. 422 when nothing was understood.',
+  })
+  async transcribe(@Body() dto: TranscribeSpeechDto) {
+    const text = await this.speech.transcribe(dto.audioBase64, dto.mimeType?.trim() || 'audio/wav');
+    if (!text?.trim()) throw new ServiceUnavailableException('Nta na kimwe byumvikanye mu ijwi');
+    return { text: text.trim() };
   }
 
   @Get('voice-quiz-attempts')
