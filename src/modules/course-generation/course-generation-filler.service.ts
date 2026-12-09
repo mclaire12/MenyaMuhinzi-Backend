@@ -2,24 +2,43 @@ import { Injectable, Logger } from '@nestjs/common';
 import { CourseGenerationStatus, Language } from '../../generated/prisma/client';
 import { PrismaService } from '../../infrastructure/database/prisma.service';
 import { FreeChatClient } from '../ai/providers/free-chat.client';
+import {
+  hasEnglishLeak,
+  lessonWordTarget,
+  sanitizeLessonMarkdown,
+} from './lesson-kin-polish';
 
 /**
  * The lesson body layout. The web app renders it as styled sections (headings, numbered
  * steps, highlighted warnings/tips/key points) and the voice reads only its words, so the
  * structure must stay simple and consistent.
  */
-export const LESSON_BODY_FORMAT = `Body format (Markdown, in the lesson language):
+export function lessonBodyFormat(language: Language): string {
+  if (language === Language.en) {
+    return `Body format (Markdown, English only):
 - Start with one short introduction paragraph (1-2 sentences). Do not repeat the lesson title.
-- Use "## " for 2-3 section headings and "### " only for a sub-heading inside a section.
+- Use "## " for 3-4 section headings and "### " only for a sub-heading inside a section.
 - Practical procedures: a numbered list ("1. ", "2. ", …), one action per step, in order.
 - Other lists: bullets ("- "), one short idea per bullet.
 - Paragraphs: at most 3 short sentences, simple words a farmer understands.
 - Highlight important information on its own line, starting with exactly one of:
-  "> **Icyitonderwa:** " (warning), "> **Inama:** " (tip), "> **Ingenzi:** " (key point), "> **Urugero:** " (practical example)
-  (in English: "> **Warning:** ", "> **Tip:** ", "> **Key point:** ", "> **Example:** ").
+  "> **Warning:** ", "> **Tip:** ", "> **Key point:** ", "> **Example:** ".
 - Include at least one practical example from Rwandan farming.
 - Use **bold** only for a few important words. No tables, images, links, emojis, code or HTML.
 - No notes to the reader about formatting, word counts or these instructions.`;
+  }
+  return `Imiterere y'inyandiko (Markdown, Kinyarwanda GUSA — nta magambo y'Icyongereza):
+- Tangira n'igice cy'intangiriro (interuro 1-2). Ntusubiremo umutwe w'isomo.
+- Koresha "## " ku mitwe 3-4 y'ibice; "### " gusa niba ari igice conyine mu gice.
+- Ibikorwa: urutonde rw'imibare ("1. ", "2. ", …), igikorwa kimwe ku murongo, mu buryo.
+- Andi mahitamo: bullet "- ", igitekerezo kimwe mu buryo bworoshye.
+- Interuro: nibura interuro 3 n'amagambo yoroshye umuhinzi yumva.
+- Amakuru y'ingenzi ku murongo wabyo, ukoresha kimwe gusa:
+  "> **Icyitonderwa:** ", "> **Inama:** ", "> **Ingenzi:** ", "> **Urugero:** ".
+- Shyiramo nibura urugero rw'umuhinzi wo mu Rwanda (Bugesera, Musanze, Rubavu, …).
+- Koresha **bold** gusa ku magambo make y'ingenzi. Nta mbonerahamwe, amashusho, link, emoji, kode cyangwa HTML.
+- Ntuvuge ko urandika, umubare w'amagambo, cyangwa ibi bisobanuro.`;
+}
 
 /**
  * Fills draft lessons created by a course-generation request using the free
@@ -125,13 +144,22 @@ export class CourseGenerationFillerService {
             this.logger.warn(`No content for lesson ${lesson.id} (${lesson.title})`);
             continue;
           }
+          const wordTarget = lessonWordTarget(lesson.estimatedDurationMinutes, false);
+          const polished = await this.finalizeLessonBody({
+            language,
+            lessonTitle: lesson.title,
+            wordTarget,
+            body: content.body,
+            summary: content.summary,
+            objectives: content.objectives,
+          });
           await this.prisma.lesson.update({
             where: { id: lesson.id },
             data: {
-              mainContent: content.body,
-              description: content.summary || lesson.description,
+              mainContent: polished.body,
+              description: polished.summary || lesson.description,
               learningObjectives:
-                content.objectives.length > 0 ? content.objectives : lesson.learningObjectives,
+                polished.objectives.length > 0 ? polished.objectives : lesson.learningObjectives,
             },
           });
           wrote += 1;
@@ -212,17 +240,26 @@ export class CourseGenerationFillerService {
   ): Promise<boolean> {
     for (let attempt = 1; attempt <= 2; attempt += 1) {
       try {
+        const wordTarget = lessonWordTarget(input.minutes, true);
         const lesson = await this.chat.menyaLesson({
           ...input,
           language: input.language === Language.en ? 'en' : 'rw',
-          wordTarget: Math.min(400, Math.max(150, input.minutes * 40)),
+          wordTarget,
+        });
+        const polished = await this.finalizeLessonBody({
+          language: input.language,
+          lessonTitle: input.lessonTitle,
+          wordTarget,
+          body: lesson.body,
+          summary: lesson.summary,
+          objectives: lesson.objectives,
         });
         await this.prisma.lesson.update({
           where: { id: lessonId },
           data: {
-            mainContent: lesson.body,
-            ...(lesson.summary ? { description: lesson.summary.slice(0, 2000) } : {}),
-            ...(lesson.objectives.length ? { learningObjectives: lesson.objectives } : {}),
+            mainContent: polished.body,
+            ...(polished.summary ? { description: polished.summary.slice(0, 2000) } : {}),
+            ...(polished.objectives.length ? { learningObjectives: polished.objectives } : {}),
           },
         });
         const sources = lesson.sources.map((s) => `${s.source} p.${s.page}`).join('; ');
@@ -277,15 +314,15 @@ export class CourseGenerationFillerService {
     },
     attempt: number,
   ): Promise<{ body: string; summary: string; objectives: string[] } | null> {
-    const wordTarget = Math.min(180, Math.max(90, input.minutes * 30));
+    const wordTarget = lessonWordTarget(input.minutes, false);
     const raw = await this.chat.complete(
       [
         {
           role: 'system',
           content:
             input.language === Language.en
-              ? 'You write clear agricultural lesson text for Rwandan farmers. Never invent chemical doses. Reply with compact JSON only — keep the body under the word target so the JSON is complete.'
-              : 'Wandika amasomo y’ubuhinzi asobanutse ku bahinzi bo mu Rwanda. Ntushiremo ingano z’imiti. Subiza JSON gusa kandi igice cya body kibe gito kugira ngo JSON irangire.',
+              ? 'You write clear agricultural lesson text for Rwandan farmers. Never invent chemical doses. Reply with compact JSON only.'
+              : 'Wandika amasomo y’ubuhinzi mu Kinyarwanda GUSA (nta magambo y’Icyongereza). Koresha amagambo yoroshye, intambwe z’ibikorwa, n’urugero rw’umuhinzi wo mu Rwanda. Ntushiremo ingano z’imiti. Subiza JSON yuzuye gusa.',
         },
         {
           role: 'user',
@@ -294,17 +331,16 @@ Brief: ${input.brief.slice(0, 400)}
 Module: ${input.moduleTitle}
 Lesson: ${input.lessonTitle}
 Lesson hint: ${(input.lessonDescription || 'n/a').slice(0, 220)}
-Language: ${input.language}
+Language: ${input.language === Language.en ? 'English only' : 'Kinyarwanda only (rw)'}
 Target length: about ${wordTarget} words (attempt ${attempt})
 
 Return ONLY valid JSON (no markdown fences, no commentary):
-{"summary":"1-2 sentences","objectives":["obj1","obj2"],"body":"the lesson, formatted as described below"}
+{"summary":"1-2 sentences in the lesson language","objectives":["3 or 4 objectives in the lesson language"],"body":"the full lesson, formatted as described below"}
 
-${LESSON_BODY_FORMAT}`,
+${lessonBodyFormat(input.language)}`,
         },
       ],
-      // Stay under free-tier OTPM while leaving room for a complete JSON object.
-      { maxTokens: attempt === 1 ? 900 : 1100, temperature: 0.25 },
+      { maxTokens: attempt === 1 ? 1800 : 2200, temperature: 0.25 },
     );
     if (!raw) return null;
     return this.parseLessonPayload(raw);
@@ -375,5 +411,35 @@ ${LESSON_BODY_FORMAT}`,
     }
 
     return null;
+  }
+
+  private async finalizeLessonBody(input: {
+    language: Language;
+    lessonTitle: string;
+    wordTarget: number;
+    body: string;
+    summary: string;
+    objectives: string[];
+  }): Promise<{ body: string; summary: string; objectives: string[] }> {
+    let body = sanitizeLessonMarkdown(input.body);
+    let summary = input.summary?.trim() ?? '';
+    let objectives = input.objectives ?? [];
+
+    if (input.language === Language.rw) {
+      const rewritten = await this.chat.rewriteLessonKinyarwanda({
+        lessonTitle: input.lessonTitle,
+        wordTarget: input.wordTarget,
+        body,
+      });
+      if (rewritten?.trim()) {
+        body = sanitizeLessonMarkdown(rewritten.trim());
+      }
+    }
+
+    if (input.language === Language.rw && hasEnglishLeak(body)) {
+      this.logger.warn(`Lesson "${input.lessonTitle}" still has English after polish`);
+    }
+
+    return { body, summary, objectives };
   }
 }

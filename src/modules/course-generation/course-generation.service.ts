@@ -225,15 +225,22 @@ export class CourseGenerationService {
         `Only a pending, failed, or completed request can be retried (this one is ${current.status})`,
       );
     }
-    await this.prisma.courseGenerationRequest.update({
-      where: { id },
-      data: {
-        status: CourseGenerationStatus.PENDING,
-        statusMessage: 'Retrying lesson content generation…',
-        completedAt: null,
-        startedAt: null,
-      },
-    });
+    const courseId = current.course.id;
+    await this.prisma.$transaction([
+      this.prisma.courseGenerationRequest.update({
+        where: { id },
+        data: {
+          status: CourseGenerationStatus.PENDING,
+          statusMessage: 'Retrying lesson content generation…',
+          completedAt: null,
+          startedAt: null,
+        },
+      }),
+      this.prisma.lesson.updateMany({
+        where: { module: { courseId } },
+        data: { mainContent: null },
+      }),
+    ]);
     await this.audit.record({
       actorId: actor.id,
       action: 'course-generation.retry',

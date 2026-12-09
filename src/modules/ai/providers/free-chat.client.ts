@@ -133,6 +133,47 @@ export class FreeChatClient {
     return null;
   }
 
+  /**
+   * Rewrites lesson markdown in Kinyarwanda only. Uses Gemini/Groq directly — not the farmer Q&A RAG endpoint.
+   */
+  async rewriteLessonKinyarwanda(input: {
+    lessonTitle: string;
+    wordTarget: number;
+    body: string;
+  }): Promise<string | null> {
+    const messages: ChatMessage[] = [
+      {
+        role: 'system',
+        content:
+          'Wandika no gukosora amasomo y\'ubuhinzi mu Kinyarwanda GUSA. Nta magambo y\'Icyongereza (keretse cm, kg, L, % n\'imibare). ' +
+          'Komeza imiterere ya Markdown: igice cy\'intangiriro, amagambo "## ", intambwe zanditse "1. ", bullet "- ", n\'amagambo ' +
+          '> **Icyitonderwa:**, > **Inama:**, > **Urugero:**, > **Ingenzi:**. ' +
+          'Siba interuro zisubiramo; ongeraho ibisobanuro by\'ingirakamaro n\'intambwe z\'ibikorwa ku muhinzi wo mu Rwanda. ' +
+          'Ntushiremo izina ry\'imiti cyangwa ingano y\'ifumbire yihariye ku murima. ' +
+          'Simbura amazina y\'icyongereza y\'ibimera (urugero: parsley, fennel, stew) mu Kinyarwanda. ' +
+          'Urasabwa kurangiza isomo ryuzuye — ntitureke interuro zidasanzwe.',
+      },
+      {
+        role: 'user',
+        content: `Isomo: ${input.lessonTitle}
+Uburebure bugenewe: nibura interuro ${Math.max(12, Math.round(input.wordTarget / 35))} cyangwa amagambo ~${input.wordTarget}.
+
+Andika URUPAPURO rw'isomo ryanozwe (nta JSON):
+
+${input.body.slice(0, 12_000)}`,
+      },
+    ];
+    if (this.geminiKey) {
+      try {
+        return await this.gemini(messages, { maxTokens: 2400, temperature: 0.35 });
+      } catch (error) {
+        this.logger.warn(`Gemini lesson rewrite failed: ${(error as Error).message}`);
+      }
+    }
+    if (this.groqKey) return this.groq(messages, { maxTokens: 2000, temperature: 0.3 });
+    return null;
+  }
+
   /** True when the MenyaMuhinzi ML service (our Qwen3-4B + NLLB + MMS voice) is configured. */
   get menyaConfigured(): boolean {
     return Boolean(this.menyaRagBaseUrl);
