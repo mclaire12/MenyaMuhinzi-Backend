@@ -26,6 +26,7 @@ import {
 } from '../../../generated/prisma/client';
 import { CropSummaryDto } from '../../crops/dto/crop.dto';
 import { UserRefDto } from '../../groups/dto/admin-group.dto';
+import { LessonResponseDto, ModuleResponseDto } from './course-content.dto';
 
 const trimList = ({ value }: { value: unknown }) =>
   Array.isArray(value) ? value.map((item) => (typeof item === 'string' ? item.trim() : item)) : value;
@@ -320,4 +321,15 @@ export class CourseListResponseDto {
 
   @ApiProperty({ type: PaginationMetaDto })
   meta: PaginationMetaDto;
+}
+
+export class CatalogueModuleWithLessonsDto extends ModuleResponseDto {
+  @ApiProperty({ type: LessonResponseDto, isArray: true })
+  lessons: LessonResponseDto[];
+}
+
+/** Platform catalogue course with module and lesson outlines (no auth). */
+export class CatalogueCourseDetailDto extends CourseResponseDto {
+  @ApiProperty({ type: CatalogueModuleWithLessonsDto, isArray: true })
+  modules: CatalogueModuleWithLessonsDto[];
 }

@@ -16,7 +16,12 @@ import {
   assertCourseStatusChange,
   assertGenerationFinished,
 } from './course-status.policy';
-import type { CourseResponseDto, ListCoursesQueryDto, UpdateCourseDto } from './dto/course.dto';
+import type {
+  CatalogueCourseDetailDto,
+  CourseResponseDto,
+  ListCoursesQueryDto,
+  UpdateCourseDto,
+} from './dto/course.dto';
 import {
   audienceAllows,
   audiencesForRoles,
@@ -122,6 +127,63 @@ export class CoursesService {
       total,
       query,
     );
+  }
+
+  /** Public marketing detail: platform-published course with module and lesson metadata. */
+  async catalogueDetail(id: string): Promise<CatalogueCourseDetailDto> {
+    const guest = {
+      id: '00000000-0000-0000-0000-000000000000',
+      roles: [] as RoleCode[],
+      permissions: [],
+    } as AuthenticatedUser;
+    const course = await this.prisma.course.findFirst({
+      where: {
+        id,
+        status: CourseStatus.PUBLISHED,
+        facilitatorOwnerId: null,
+        publications: {
+          some: { isCurrent: true, scope: PublicationScope.PLATFORM },
+        },
+      },
+      select: {
+        ...courseSelect,
+        modules: {
+          orderBy: { displayOrder: 'asc' },
+          select: {
+            id: true,
+            courseId: true,
+            title: true,
+            description: true,
+            learningObjectives: true,
+            displayOrder: true,
+            status: true,
+            createdAt: true,
+            updatedAt: true,
+            lessons: {
+              orderBy: { displayOrder: 'asc' },
+              select: {
+                id: true,
+                moduleId: true,
+                title: true,
+                description: true,
+                lessonType: true,
+                contentRef: true,
+                learningObjectives: true,
+                language: true,
+                estimatedDurationMinutes: true,
+                displayOrder: true,
+                status: true,
+                createdAt: true,
+                updatedAt: true,
+              },
+            },
+          },
+        },
+      },
+    });
+    if (!course) throw new NotFoundException('Course not found');
+    const { modules, ...summary } = course;
+    return { ...toCourseResponse(summary, guest), modules };
   }
 
   async list(query: ListCoursesQueryDto, actor: AuthenticatedUser): Promise<Paginated<CourseResponseDto>> {

@@ -21,7 +21,14 @@ import { CreateLessonDto, CreateModuleDto, LessonResponseDto, ModuleResponseDto,
 import { CreateLessonResourceDto, LessonResourceResponseDto, UpdateLessonResourceDto } from './dto/lesson-resource.dto';
 
 const courseReaders = [RoleCode.Admin, RoleCode.Facilitator, RoleCode.SmartphoneFarmer, RoleCode.BasicPhoneFarmer];
-import { CourseListResponseDto, CourseResponseDto, ListCoursesQueryDto, PublishToGroupsDto, UpdateCourseDto } from './dto/course.dto';
+import {
+  CatalogueCourseDetailDto,
+  CourseListResponseDto,
+  CourseResponseDto,
+  ListCoursesQueryDto,
+  PublishToGroupsDto,
+  UpdateCourseDto,
+} from './dto/course.dto';
 import { CoursePublicationResponseDto, PublishCourseDto } from './dto/publication.dto';
 
 @ApiTags('Courses')
@@ -43,6 +50,19 @@ export class CoursesController {
   @ApiOkResponse({ type: CourseListResponseDto })
   catalogue(@Query() query: ListCoursesQueryDto): Promise<Paginated<CourseResponseDto>> {
     return this.courses.catalogue(query);
+  }
+
+  @Get('catalogue/:id')
+  @Public()
+  @ApiOperation({
+    summary: 'Public catalogue course with modules and lesson outline',
+    description:
+      'Platform-published courses only. Returns module and lesson metadata (not full lesson bodies). No authentication required.',
+  })
+  @ApiOkResponse({ type: CatalogueCourseDetailDto })
+  @ApiNotFoundResponse({ type: ErrorResponseDto, description: 'Course not found or not on the public catalogue' })
+  catalogueDetail(@Param('id', ParseUUIDPipe) id: string): Promise<CatalogueCourseDetailDto> {
+    return this.courses.catalogueDetail(id);
   }
 
   @Get()

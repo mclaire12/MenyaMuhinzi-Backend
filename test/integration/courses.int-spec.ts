@@ -182,6 +182,35 @@ describe('Courses, modules and lessons (integration)', () => {
     expect(stored.title).toBe('Tomato nursery management');
   });
 
+  it('exposes platform-published courses on the public catalogue detail endpoint', async () => {
+    const course = await createCourseFixture(ctx, admin.id, courseBody());
+    const mod = await ctx
+      .http()
+      .post(`${API}/courses/${course.body.id}/modules`)
+      .set(...bearer(admin.accessToken))
+      .send({ title: 'Nursery site' });
+    await ctx
+      .http()
+      .post(`${API}/modules/${mod.body.id}/lessons`)
+      .set(...bearer(admin.accessToken))
+      .send({ title: 'Shade and water', lessonType: 'TEXT', contentRef: 'media/lessons/shade.md' });
+    await ctx
+      .http()
+      .post(`${API}/courses/${course.body.id}/publish`)
+      .set(...bearer(admin.accessToken))
+      .send({ scope: 'PLATFORM' })
+      .expect(200);
+
+    await ctx.http().get(`${API}/courses/${course.body.id}`).expect(401);
+
+    const detail = await ctx.http().get(`${API}/courses/catalogue/${course.body.id}`).expect(200);
+    expect(detail.body).toMatchObject({
+      id: course.body.id,
+      title: 'Tomato nursery management',
+      modules: [{ title: 'Nursery site', lessons: [{ title: 'Shade and water' }] }],
+    });
+  });
+
   it('deletes a draft and refuses to delete a course that was published', async () => {
     const draft = await createCourseFixture(ctx, admin.id, courseBody());
     await ctx
