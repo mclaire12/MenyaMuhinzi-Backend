@@ -269,8 +269,8 @@ export class IvrGatewayService {
       throw new NotFoundException('IVR session not found');
     }
 
-    // Simulator uses text lessons when no voice provider is registered.
-    const textLessonMode = !this.audio.hasProvider;
+    // Admin simulator only: spoken-text lessons when no voice provider is registered.
+    const textLessonMode = adapter.id === SIMULATOR_ADAPTER.id && !this.audio.hasProvider;
     const state = this.sessions.parseState(session);
     const courses = await this.learning.listCourses(farmer.actor);
     const progressSummary = await this.learning.progressSummary(farmer.actor, state.language);
@@ -331,7 +331,7 @@ export class IvrGatewayService {
       lessons,
       continuation: continuation ?? undefined,
       progressSummary,
-      audioAvailable: this.audio.hasProvider || textLessonMode,
+      audioAvailable: this.audio.hasProvider,
       textLessonMode,
       spokenText: request.spokenText,
       event: request.event,
@@ -519,16 +519,15 @@ export class IvrGatewayService {
       });
     }
 
-    const hasLessonVoice =
-      Boolean(lessonPlayback?.audioUrl) ||
-      audioCommand?.kind === 'play-url' ||
-      audioCommand?.kind === 'play-text';
+    const hasHostedAudio =
+      Boolean(lessonPlayback?.audioUrl) || audioCommand?.kind === 'play-url';
     const response: IvrGatewayResponse = {
       message: step.message,
       continueSession: step.continueSession,
-      audioUnavailable: hasLessonVoice
-        ? false
-        : textLessonMode || audioCommand?.kind === 'unavailable' || !this.audio.hasProvider,
+      // Text-to-speech fallback still counts as unavailable when no audio provider is wired.
+      audioUnavailable:
+        audioCommand?.kind === 'unavailable' ||
+        (!hasHostedAudio && !this.audio.hasProvider),
       audioCommand,
       lessonPlayback,
       awaitSpokenText: step.awaitSpokenText,

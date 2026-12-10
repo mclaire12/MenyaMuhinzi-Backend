@@ -82,4 +82,34 @@ export class CourseGenerationController {
   ): Promise<CourseGenerationResponseDto> {
     return this.generations.retry(id, actor);
   }
+
+  @Post(':id/refresh-reba')
+  @Authorize({ roles: generators, permissions: [Permission.CourseGenerationsCreate] })
+  @ApiOperation({
+    summary: 'Rebuild Reba (watch) video scenes for all lessons',
+    description:
+      'Derives interactive image scenes from existing lesson text without re-running full lesson generation. **Admin or facilitator.**',
+  })
+  @ApiOkResponse({ type: CourseGenerationResponseDto })
+  refreshReba(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() actor: AuthenticatedUser,
+  ): Promise<CourseGenerationResponseDto> {
+    return this.generations.refreshRebaVideo(id, actor);
+  }
+
+  @Post(':id/refresh-assessment')
+  @Authorize({ roles: generators, permissions: [Permission.CourseGenerationsCreate] })
+  @ApiOperation({
+    summary: 'Generate isuzumabumenyi (MCQ) for the draft course',
+    description:
+      'Creates or replaces the course-level multiple-choice assessment from lesson text. **Admin or facilitator.**',
+  })
+  @ApiOkResponse({ type: CourseGenerationResponseDto })
+  refreshAssessment(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() actor: AuthenticatedUser,
+  ): Promise<CourseGenerationResponseDto> {
+    return this.generations.refreshAssessment(id, actor);
+  }
 }

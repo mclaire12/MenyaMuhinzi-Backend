@@ -1,5 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import {
+  AssessmentStatus,
   ContentStatus,
   CourseStatus,
   Prisma,
@@ -23,6 +24,15 @@ export async function publishCourseLearningStructure(
   await tx.lesson.updateMany({
     where: { module: { courseId } },
     data: { status: ContentStatus.PUBLISHED },
+  });
+  await tx.assessment.updateMany({
+    where: {
+      courseId,
+      moduleId: null,
+      lessonId: null,
+      questions: { some: {} },
+    },
+    data: { status: AssessmentStatus.PUBLISHED },
   });
 }
 

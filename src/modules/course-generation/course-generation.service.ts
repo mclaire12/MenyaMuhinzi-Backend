@@ -251,6 +251,44 @@ export class CourseGenerationService {
     return this.findOne(id, actor);
   }
 
+  /** Refreshes Reba (image scene) manifests for every lesson on the draft course. */
+  async refreshRebaVideo(id: string, actor: AuthenticatedUser): Promise<CourseGenerationResponseDto> {
+    await this.findOne(id, actor);
+    const count = await this.filler.refreshVideoScenesForRequest(id);
+    await this.prisma.courseGenerationRequest.update({
+      where: { id },
+      data: {
+        statusMessage: `Reba video scenes refreshed for ${count} lesson(s).`,
+      },
+    });
+    await this.audit.record({
+      actorId: actor.id,
+      action: 'course-generation.refresh-reba',
+      entityType: 'CourseGenerationRequest',
+      entityId: id,
+    });
+    return this.findOne(id, actor);
+  }
+
+  /** Rebuilds course isuzumabumenyi (multiple-choice) from existing lesson text. */
+  async refreshAssessment(id: string, actor: AuthenticatedUser): Promise<CourseGenerationResponseDto> {
+    await this.findOne(id, actor);
+    const count = await this.filler.refreshAssessmentForRequest(id);
+    await this.prisma.courseGenerationRequest.update({
+      where: { id },
+      data: {
+        statusMessage: `Isuzumabumenyi refreshed with ${count} multiple-choice question(s).`,
+      },
+    });
+    await this.audit.record({
+      actorId: actor.id,
+      action: 'course-generation.refresh-assessment',
+      entityType: 'CourseGenerationRequest',
+      entityId: id,
+    });
+    return this.findOne(id, actor);
+  }
+
   /** Administrators generate platform courses; facilitators generate their own group courses. */
   private resolveScope(actor: AuthenticatedUser): { scope: CourseGenerationScope } {
     if (isAdmin(actor)) return { scope: CourseGenerationScope.PLATFORM };

@@ -62,6 +62,9 @@ describe('Roles and permissions (integration)', () => {
       'notifications:manage',
       'notifications:read',
       'progress:read',
+      'progress:update',
+      'teaching-materials:manage',
+      'teaching-materials:read',
     ]);
 
     const permissions = await ctx
@@ -69,7 +72,7 @@ describe('Roles and permissions (integration)', () => {
       .get(`${API}/roles/permissions`)
       .set(...bearer(admin.accessToken))
       .expect(200);
-    expect(permissions.body).toHaveLength(75);
+    expect(permissions.body).toHaveLength(77);
   });
 
   it('changes role permissions with immediate effect', async () => {
