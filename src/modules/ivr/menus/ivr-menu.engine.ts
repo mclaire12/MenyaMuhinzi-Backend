@@ -237,7 +237,7 @@ export function handleIvrInput(
 }
 
 function playStep(state: IvrSessionState, context: IvrMenuContext): IvrMenuStep {
-  if (!context.audioAvailable) {
+  if (!context.audioAvailable && !context.textLessonMode) {
     return result(
       state,
       state.language === 'rw'

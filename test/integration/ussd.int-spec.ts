@@ -37,6 +37,10 @@ describe('USSD infrastructure (integration)', () => {
       where: { channel: 'USSD' },
       data: { isEnabled: true },
     });
+    await ctx.prisma.telephonyChannelSetting.update({
+      where: { channel: 'IVR' },
+      data: { isEnabled: false },
+    });
   });
 
   it('rejects callbacks with a bad signature', async () => {
@@ -149,7 +153,7 @@ describe('USSD infrastructure (integration)', () => {
     const first = await callback('', 'dial-request-1');
     expect(first.status).toBe(200);
     expect(first.body.continueSession).toBe(true);
-    expect(first.body.message).toContain('Kwiga ubuhinzi');
+    expect(first.body.message).toContain('Kwiga imboga');
     const repeated = await callback('', 'dial-request-1');
     expect(repeated.body.continueSession).toBe(true);
     expect(repeated.body.message).toContain('already processed');
@@ -163,6 +167,7 @@ describe('USSD infrastructure (integration)', () => {
     expect(stored?.isTestData).toBe(true);
     expect(stored?.status).toBe('ACTIVE');
 
+    await callback('1');
     await callback('1');
     await callback('1');
     await callback('1');

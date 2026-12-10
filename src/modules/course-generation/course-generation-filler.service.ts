@@ -7,6 +7,8 @@ import {
   lessonWordTarget,
   sanitizeLessonMarkdown,
 } from './lesson-kin-polish';
+import { CourseAssessmentGeneratorService } from './course-assessment-generator.service';
+import { LessonVideoScenesService } from './lesson-video-scenes.service';
 
 /**
  * The lesson body layout. The web app renders it as styled sections (headings, numbered
@@ -51,7 +53,56 @@ export class CourseGenerationFillerService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly chat: FreeChatClient,
+    private readonly videoScenes: LessonVideoScenesService,
+    private readonly assessments: CourseAssessmentGeneratorService,
   ) {}
+
+  /** Rebuild image-led Reba scene manifests without touching lesson text. */
+  async refreshVideoScenesForRequest(requestId: string): Promise<number> {
+    const request = await this.prisma.courseGenerationRequest.findUnique({
+      where: { id: requestId },
+      include: {
+        course: {
+          include: {
+            crop: { select: { code: true, nameEn: true } },
+            modules: {
+              orderBy: { displayOrder: 'asc' },
+              include: { lessons: { orderBy: { displayOrder: 'asc' } } },
+            },
+          },
+        },
+      },
+    });
+    if (!request) throw new Error('Course generation request not found');
+    const cropKey = this.cropKey(`${request.course.crop?.code ?? ''} ${request.course.crop?.nameEn ?? ''}`) ?? 'tomato';
+    return this.videoScenes.regenerateForCourse(request.course, request.requestedById, cropKey);
+  }
+
+  /** Regenerate isuzumabumenyi (MCQ) from lesson text without re-writing lessons. */
+  async refreshAssessmentForRequest(requestId: string): Promise<number> {
+    const loaded = await this.loadCourseForRequest(requestId);
+    if (!loaded) throw new Error('Course generation request not found');
+    return this.assessments.regenerateForCourse(loaded.course, loaded.requestedById);
+  }
+
+  private async loadCourseForRequest(requestId: string) {
+    const request = await this.prisma.courseGenerationRequest.findUnique({
+      where: { id: requestId },
+      select: {
+        requestedById: true,
+        course: {
+          include: {
+            modules: {
+              orderBy: { displayOrder: 'asc' },
+              include: { lessons: { orderBy: { displayOrder: 'asc' } } },
+            },
+          },
+        },
+      },
+    });
+    if (!request) return null;
+    return { course: request.course, requestedById: request.requestedById };
+  }
 
   schedule(requestId: string): void {
     setImmediate(() => {
@@ -195,11 +246,33 @@ export class CourseGenerationFillerService {
         return;
       }
 
+      const cropKey = this.cropKey(`${request.course.crop?.code ?? ''} ${request.course.crop?.nameEn ?? ''}`) ?? 'tomato';
+      const videoLessons = await this.videoScenes.regenerateForCourse(
+        request.course,
+        request.requestedById,
+        cropKey,
+      );
+
+      const courseForQuiz = await this.loadCourseForRequest(requestId);
+      let quizQuestions = 0;
+      if (courseForQuiz) {
+        try {
+          quizQuestions = await this.assessments.regenerateForCourse(
+            courseForQuiz.course,
+            courseForQuiz.requestedById,
+          );
+        } catch (error) {
+          this.logger.warn(
+            `Assessment generation failed for course ${request.course.id}: ${(error as Error).message}`,
+          );
+        }
+      }
+
       await this.prisma.courseGenerationRequest.update({
         where: { id: requestId },
         data: {
           status: CourseGenerationStatus.COMPLETED,
-          statusMessage: `Content generated with ${this.chat.providerLabel}. Review the draft course before publishing.`,
+          statusMessage: `Content generated with ${this.chat.providerLabel}. Reba scenes: ${videoLessons} lesson(s). Isuzumabumenyi: ${quizQuestions} MCQ(s). Review the draft course before publishing.`,
           completedAt: new Date(),
         },
       });
