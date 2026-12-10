@@ -13,6 +13,7 @@ src/generated/
 .env
 .env.*
 !.env.example
+production.env
 
 # Uploaded knowledge files (local storage)
 storage/

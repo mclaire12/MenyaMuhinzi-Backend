@@ -10,6 +10,7 @@
   "scripts": {
     "prebuild": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
     "build": "tsc -p tsconfig.build.json",
+    "postbuild": "node scripts/fix-prisma-client-require-extensions.cjs",
     "start": "node -r ts-node/register src/main.ts",
     "start:dev": "node --watch -r ts-node/register src/main.ts",
     "start:debug": "node --inspect --watch -r ts-node/register src/main.ts",
