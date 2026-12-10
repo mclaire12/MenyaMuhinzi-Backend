@@ -8,6 +8,16 @@ import { registerAs } from '@nestjs/config';
 const optional = (value: string | undefined): string | undefined =>
   value && value.trim().length > 0 ? value : undefined;
 
+/**
+ * Managed Postgres (e.g. Aiven) URLs often use `sslmode=require`. Recent `pg` versions treat
+ * that like verify-full unless libpq compatibility is requested.
+ */
+export function normalizeDatabaseUrl(url: string): string {
+  if (!url || url.includes('uselibpqcompat=')) return url;
+  if (!/[?&]sslmode=require(?:&|$)/i.test(url)) return url;
+  return `${url}${url.includes('?') ? '&' : '?'}uselibpqcompat=true`;
+}
+
 export const appConfig = registerAs('app', () => ({
   name: process.env.APP_NAME ?? 'MenyaMuhinzi API',
   env: process.env.NODE_ENV ?? 'development',
@@ -31,7 +41,7 @@ export const swaggerConfig = registerAs('swagger', () => ({
 }));
 
 export const databaseConfig = registerAs('database', () => ({
-  url: process.env.DATABASE_URL as string,
+  url: normalizeDatabaseUrl(process.env.DATABASE_URL as string),
 }));
 
 export const redisConfig = registerAs('redis', () => ({

@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import { PrismaPg } from '@prisma/adapter-pg';
-import { pgPoolConfig } from '../src/infrastructure/database/pg-pool-config';
+import { normalizeDatabaseUrl } from '../src/config/configuration';
 import { PrismaClient, UserStatus } from '../src/generated/prisma/client';
 import { normalizeRwandanPhone, isRwandanPhone } from '../src/common/utils/phone';
 import { PasswordHasher } from '../src/modules/auth/services/password-hasher.service';
@@ -19,7 +19,9 @@ import { seedTelephony } from './seed-telephony';
  */
 async function main(): Promise<void> {
   const prisma = new PrismaClient({
-    adapter: new PrismaPg(pgPoolConfig(process.env.DATABASE_URL as string)),
+    adapter: new PrismaPg({
+      connectionString: normalizeDatabaseUrl(process.env.DATABASE_URL as string),
+    }),
   });
 
   try {

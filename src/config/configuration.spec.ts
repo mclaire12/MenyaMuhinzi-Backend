@@ -1,4 +1,4 @@
-import { appConfig, redisConfig } from './configuration';
+import { appConfig, normalizeDatabaseUrl, redisConfig } from './configuration';
 
 describe('configuration namespaces', () => {
   const original = { ...process.env };
@@ -17,6 +17,13 @@ describe('configuration namespaces', () => {
     process.env.REDIS_PASSWORD = '';
 
     expect(redisConfig().password).toBeUndefined();
+  });
+
+  it('enables libpq-compatible SSL for sslmode=require URLs', () => {
+    expect(
+      normalizeDatabaseUrl('postgres://u:p@host.aivencloud.com:14717/db?sslmode=require'),
+    ).toContain('uselibpqcompat=true');
+    expect(normalizeDatabaseUrl('postgresql://localhost/db')).toBe('postgresql://localhost/db');
   });
 
   it('reads Redis connection settings from the environment', () => {
